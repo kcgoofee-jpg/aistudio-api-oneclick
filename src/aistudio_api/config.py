@@ -493,7 +493,8 @@ def get_current_proxy_url(
         # 仅在首次初始化、显式 probe_ports、或系统代理开启/PAC 变更后校验端口不可达时才探测本地端口；
         # 若用户显式把系统代理从开启关成关闭（例如切去 TUN），直接切回 None（直连/TUN）而不强行扫描。
         allow_probe = (not _PROXY_STATE_INITIALIZED) or probe_ports
-        verify_local = force_refresh or sig_changed or probe_ports
+        # 首次初始化同样校验注册表记录的本地代理端口是否真在监听，防止残留死端口导致首次启动直接超时
+        verify_local = (not _PROXY_STATE_INITIALIZED) or force_refresh or sig_changed or probe_ports
         if sig_changed and win_sig is not None and (win_sig[0] == 1 or bool(win_sig[2])):
             allow_probe = True
 

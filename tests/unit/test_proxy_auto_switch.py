@@ -209,3 +209,86 @@ async def test_transport_send_request_recovers_from_socks_http2_server_disconnec
     assert body == b'{"ok":true}'
     assert seen_force_http1 == [False, True]
 
+
+def test_first_startup_verifies_stale_windows_proxy_port(monkeypatch):
+    """首次启动时若 Windows 注册表残留死端口，自动校验并回退探测到实际监听端口。"""
+    _reset_proxy_state(monkeypatch)
+    monkeypatch.setattr(
+        cfg,
+        "_read_windows_system_proxy_signature",
+        lambda: (1, "127.0.0.1:17890", ""),
+    )
+    monkeypatch.setattr(
+        cfg,
+        "_is_local_proxy_reachable",
+        lambda url, timeout=0.08: url == "http://127.0.0.1:7897",
+    )
+    monkeypatch.setattr(
+        cfg,
+        "_probe_common_local_proxy_ports",
+        lambda *, exclude=None: "http://127.0.0.1:7897",
+    )
+
+    assert cfg.get_current_proxy_url() == "http://127.0.0.1:7897"
+
+
+def test_daemon_build_command_passes_empty_proxy_flag_in_direct_mode(
+    tmp_path, monkeypatch
+):
+    """直连/TUN 模式下显式传 -proxy ""，防止 waa-signer 回退扫描残留本地代理端口。"""
+    from aistudio_api.infrastructure.waa.daemon import LocalSignerProcess
+
+    monkeypatch.setenv("AISTUDIO_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(cfg, "get_current_proxy_url", lambda: None)
+
+    proc = LocalSignerProcess(binary_path=tmp_path / "waa-signer")
+    cmd = proc._build_command(tmp_path / "waa-signer")
+    idx = cmd.index("-proxy")
+    assert cmd[idx + 1] == ""
+
+
+@pytest.mark.asyncio
+async def test_waa_cold_start_deadline_exceeded_restarts_signer_and_retries_same_proxy(
+    monkeypatch,
+):
+    """系统代理端口未变更但首次冷启动 TLS 握手超时（context deadline exceeded）时，自动重启签名进程并原地重试成功。"""
+    _reset_proxy_state(monkeypatch)
+    monkeypatch.setattr(
+        cfg,
+        "_read_windows_system_proxy_signature",
+        lambda: (1, "127.0.0.1:7897", ""),
+    )
+    monkeypatch.setattr(cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True)
+
+    seen_payloads: list[dict[str, object]] = []
+
+    async def _fake_request(method, params=None, *, timeout=95.0):
+        assert method == "proof.mint"
+        assert isinstance(params, dict)
+        seen_payloads.append(dict(params))
+        if len(seen_payloads) == 1:
+            return {
+                "ok": False,
+                "error": '初始化 SpiderMonkey WAA Worker 失败: 载入 AI Studio 页面: Get "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen": context deadline exceeded',
+            }
+        return {"ok": True, "proof": "!recovered_after_restart", "poolState": "cold"}
+
+    fake_proc = AsyncMock()
+    fake_proc.request = AsyncMock(side_effect=_fake_request)
+    fake_proc.stop = AsyncMock(return_value=None)
+    signer = LocalIpcProofSigner(process=fake_proc)
+
+    proof = await signer.mint_proof(
+        cookies={"__Secure-1PSID": "sid_test", "SAPISID": "sapisid_test"},
+        model="gemini-4-hydrogen",
+        prompt="hello",
+    )
+
+    assert proof == "!recovered_after_restart"
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0]["proxy"] == "http://127.0.0.1:7897"
+    assert seen_payloads[1]["proxy"] == "http://127.0.0.1:7897"
+    assert seen_payloads[1].get("forceRecreate") is True
+    assert fake_proc.stop.await_count == 1
+
+

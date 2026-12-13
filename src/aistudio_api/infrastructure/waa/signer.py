@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import time
 from typing import Any
 
@@ -182,6 +183,24 @@ class LocalIpcProofSigner:
                             )
                             payload["forceRecreate"] = True
                             continue
+                        # 代理端口未变更，但首次冷启动/代理冷节点握手可能卡死（不消耗模型额度）；
+                        # 主动重启 waa-signer 清理半死连接后原地重试一次，等效于“切代理重建连接”。
+                        logger.warning(
+                            "WAA 签名初始化网络超时/断连（代理 %s 未变更，未消耗模型额度），重启签名进程并重试一次: %s",
+                            current_proxy or "直连/TUN",
+                            err_msg,
+                        )
+                        stop_fn = getattr(self._process, "stop", None)
+                        if callable(stop_fn):
+                            try:
+                                stop_res = stop_fn()
+                                if inspect.isawaitable(stop_res):
+                                    await stop_res
+                            except Exception:
+                                pass
+                        await asyncio.sleep(0.3)
+                        payload["forceRecreate"] = True
+                        continue
                     raise TransportError(f"Local proof minting failed: {err_msg}")
 
                 proof = str(data["proof"])

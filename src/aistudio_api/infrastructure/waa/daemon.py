@@ -112,8 +112,8 @@ class LocalSignerProcess:
             if proxy_override is not None
             else (get_current_proxy_url() or "")
         ).strip()
-        if proxy:
-            cmd.extend(["-proxy", proxy])
+        # 始终显式传 -proxy（直连/TUN 时传 ""），防止 waa-signer 触发内部 discoverProxy() 偷偷连回残留本地端口
+        cmd.extend(["-proxy", proxy])
         timezone = os.getenv("AISTUDIO_TIMEZONE", "").strip()
         if timezone:
             cmd.extend(["-timezone", timezone])
@@ -192,8 +192,8 @@ class LocalSignerProcess:
                 popen_kwargs["preexec_fn"] = _set_parent_death_signal
 
             proxy_hint = (
-                cmd[cmd.index("-proxy") + 1] if "-proxy" in cmd else "直连/TUN"
-            )
+                cmd[cmd.index("-proxy") + 1] if "-proxy" in cmd else ""
+            ) or "直连/TUN"
             logger.info("启动本地 WAA IPC 签名进程: %s (proxy=%s)", bin_path, proxy_hint)
             self._ready_future = loop.create_future()
             self._pending.clear()
