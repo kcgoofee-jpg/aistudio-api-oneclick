@@ -314,8 +314,15 @@ async function markVerified(accountId: string) {
   }
 }
 
-function openVerifyPage(url: string) {
-  window.open(url || 'https://aistudio.google.com/', '_blank', 'noopener')
+async function openVerifyPage(accountId: string) {
+  try {
+    const res = await poolApi.openAccountBrowser(accountId)
+    toast.success(
+      `已在 ${res.browser_label || '账号所属浏览器'} 打开 u/${res.auth_user || '0'} 验证页`,
+    )
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '打开账号所属浏览器失败')
+  }
 }
 
 // Cookie 保活与真实浏览器扩展同步
@@ -459,7 +466,10 @@ async function browserLoginOne(accountId: string) {
       toast.error(res.error || '未能启动真实浏览器同步')
       return
     }
-    toast.success('已用您自己的浏览器打开 Google PG，请确认已登录对应账号，扩展会自动无感知同步 Cookie')
+    const opened = res.opened_browser
+    toast.success(
+      `已在 ${opened?.browser_label || '账号所属浏览器'} 打开 u/${opened?.auth_user || '0'} 的 Google PG，扩展会自动无感知同步 Cookie`,
+    )
     // 轮询任务状态
     for (let i = 0; i < 60; i += 1) {
       await new Promise((r) => setTimeout(r, 2500))
@@ -694,7 +704,12 @@ async function importAllFromBrowser() {
       reason: 'pool_view_import_all',
     })
     if (res.ok) {
-      toast.success(res.message || `一键导入完成：新增 ${res.imported_count ?? 0}，更新 ${res.updated_count ?? 0}`)
+      const message = res.message || `一键导入完成：新增 ${res.imported_count ?? 0}，更新 ${res.updated_count ?? 0}`
+      if (res.probe_failed || res.warnings?.length) {
+        toast.warning(message, 6000)
+      } else {
+        toast.success(message)
+      }
       await loadAll()
     } else {
       toast.error(res.error || '一键导入失败，请确认已开启「AI Studio PG · Cookie 同步」扩展')
@@ -907,9 +922,8 @@ const curlExample = computed(() => {
           </div>
           <p class="mt-1 text-xs leading-relaxed text-amber-800">
             这些账号调用时被 Google 要求验证，已自动停用（不影响其他账号）。
-            请用<b>浏览器登录对应账号</b>打开
-            <a class="underline" href="https://aistudio.google.com/" target="_blank" rel="noopener">aistudio.google.com</a>
-            完成验证（网络出口要与导入 Cookie 时一致），完成后点右侧「已完成验证」恢复。
+            请点右侧「打开验证页」，系统会在<b>该账号所属的浏览器配置</b>中打开它自己的
+            <b>u/索引</b>页面（网络出口要与导入 Cookie 时一致），完成后点右侧「已完成验证」恢复。
           </p>
           <p
             v-if="overview.verification.accounts.some((a) => a.kind === 'captcha')"
@@ -940,7 +954,7 @@ const curlExample = computed(() => {
                 {{ acc.reason }}
               </span>
               <div class="ml-auto flex items-center gap-1.5">
-                <Button variant="outline" size="sm" @click="openVerifyPage(acc.verify_url)">
+                <Button variant="outline" size="sm" @click="openVerifyPage(acc.id)">
                   <ExternalLink class="h-3 w-3" /><span>打开验证页</span>
                 </Button>
                 <Button variant="primary" size="sm" @click="markVerified(acc.id)">

@@ -4,6 +4,7 @@ import type {
   RotationStatusResponse,
   ClearCooldownRequest,
   SystemConfig,
+  ProxyStatus,
   ApiKeyItem,
   CreateApiKeyRequest,
   UpdateApiKeyRequest,
@@ -52,6 +53,17 @@ export const systemApi = {
 
   getConfigDefaults(): Promise<SystemConfigDefaults> {
     return request<SystemConfigDefaults>('/config/defaults')
+  },
+
+  getProxyStatus(): Promise<ProxyStatus> {
+    return request<ProxyStatus>('/config/proxy')
+  },
+
+  setProxyMode(mode: 'direct' | 'auto'): Promise<{ ok: boolean } & ProxyStatus> {
+    return request('/config/proxy', {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
+    })
   },
 
   updateConfigYaml(yamlContent: string): Promise<{ ok: boolean; message: string }> {

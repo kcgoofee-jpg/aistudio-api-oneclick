@@ -17,6 +17,14 @@
   <a href="./README_EN.md">English Documentation</a>
 </p>
 
+> **最近更新（2026-12-14）**
+>
+> - **代理探测防误判**：系统代理关闭时启动阶段保持直连/TUN，不再盲扫本地端口；网络故障自愈时的端口探测新增 HTTP `CONNECT` 真实代理校验，排除被 Node.js/Web 服务占用的 8889 等端口。
+> - **账号探活失败可见**：探活异常会记录当前代理 `WARNING` 日志；扩展一键导入返回 `probe_failed`、`proxy_url`、`warnings`，Web 控制台使用警告提示，不再静默生成一个未识别邮箱的 Free 账号。
+> - **账号验证按归属打开**：号池/总览的「打开验证页」与「打开 PG 登录」会查找账号绑定的浏览器配置，并在该配置中打开对应的 `u/{auth_user}` 页面；无归属或浏览器可执行文件缺失时给出明确错误，不再落到系统默认浏览器和 `u/0`。
+> - **代理状态与强制直连**：`/config`、设置页和诊断页显示当前生效代理及来源（环境变量 / 系统代理 / 自动探测 / 控制台强制直连），支持运行时一键切换并同步到 HTTP 连接池与 `waa-signer`。
+> - 内置 Chrome/Edge 与 Firefox 同步扩展现为 **v2.3.0**；打包同步时排除 `data/`、`dumps/`、`.venv/`、日志、Cookie 与本地环境文件。
+
 ---
 
 ## 目录
@@ -47,7 +55,7 @@
 | 功能模块 | 说明 |
 |---|---|
 | **OpenAI + Gemini 双协议** | 同时提供 OpenAI 标准接口（`/v1/chat/completions`、`/v1/completions`、`/v1/models`、`/v1/images/generations`）与 Gemini 原生接口（`/v1beta/...`），共用同一账号池与冷却状态 |
-| **PG 专用同步扩展 (`v2.1.0`)** | 废弃易触发 Google 安全拦截的 Playwright 无头登录弹窗，内置仿照 Cookie-Editor 编写的 Chrome/Edge MV3 扩展，权限仅限读取 `*.google.com` 并回传本机网关 |
+| **PG 专用同步扩展 (`v2.3.0`)** | 废弃易触发 Google 安全拦截的 Playwright 无头登录弹窗，内置仿照 Cookie-Editor 编写的 Chrome/Edge MV3 与 Firefox 扩展，权限仅限读取 `*.google.com` 并回传本机网关 |
 | **首次运行风险告知与授权** | `start.bat` 启动时自动弹出安全告知：同意后引导在 Chrome 或 Edge 加载扩展；不同意则进入不装扩展的纯手动导入模式 |
 | **多浏览器 / 多配置无限分池** | 突破单浏览器最多登录 10 个 Google 账号上限，支持 Chrome、Edge 及同一浏览器多配置文件并行接入，自动按独立 `instance_id` 拆分归入 `Cookie 凭据组 #1 / #2 / #3…` |
 | **严格更新与导入边界** | 日常后台同步、定时续期与 `401` 恢复严格遵循**只更新号池已有账号**；新浏览器全量多登账号（`u/0..u/N`）仅在你主动点击「一键导入所有 Cookie」或单配置「导入账号」时入池 |
@@ -56,6 +64,8 @@
 | **电光靛蓝昼夜双主题控制台** | 全新重构的 5 页式控制台（额度进度条首页、凭据组账号池、Cookie 与多浏览器、日志与报错排查、系统接入配置），右上角一键切换白天/夜间模式 |
 | **局域网 / 公网 / 域名就绪** | 默认监听 `0.0.0.0:8080`，支持反代头透传与公开 API 跨域（CORS），设置页自带本机内网 IP 探测与 Nginx / Caddy / Cloudflare Tunnel 模板一键复制 |
 | **本地 WAA 签名与特征对齐** | 通过本地 Go 守护进程 (`waa-signer`, SpiderMonkey 152) 经 `stdin`/`stdout` IPC 生成证明，支持 5 级 403 自愈重试 |
+| **账号归属浏览器验证** | 验证账号时按其绑定的浏览器配置打开，并固定到账号自己的 `u/{auth_user}` 索引，不再统一落到默认浏览器和 `u/0` |
+| **代理诊断与强制直连** | 启动阶段不盲扫端口，自动探测会验证 HTTP 代理握手；设置/诊断页展示生效代理与来源，并支持运行时切换强制直连 |
 
 > [!NOTE]
 > **更新自动热重启**：如果后台已有旧版网关在运行，再次双击 `start.bat` 时，[launcher.ps1](scripts/launcher.ps1) 会自动对比运行进程启动时间与代码文件时间，发现更新后自动平滑重启旧进程。
@@ -67,7 +77,7 @@
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │  多浏览器 / 多配置 (Chrome / Edge Profile 1, 2, 3...)                │
-│  [AI Studio PG · Cookie 同步扩展 v2.1.0] -> /pool/extension/sync     │
+│  [AI Studio PG · Cookie 同步扩展 v2.3.0] -> /pool/extension/sync     │
 └───────────────────────────────────────┬──────────────────────────────┘
                                         │ 仅同步已有账号 / 手动一键导入
 ┌───────────────────────────────────────▼──────────────────────────────┐
@@ -195,7 +205,7 @@ docker compose up -d
 |---|---|---|---|
 | `AISTUDIO_PORT` | int | `8080` | 网关 HTTP 监听端口（绑定 `0.0.0.0`） |
 | `AISTUDIO_WEB_PASSWORD` | string | `""` | Web 管理控制台登录密码（兼 `AISTUDIO_ADMIN_PASSWORD`）；开启后浏览器扩展弹窗也需填同一密码 |
-| `AISTUDIO_PROXY` | string | `""` | 上游请求出口代理（`http://` / `https://` / `socks5://`） |
+| `AISTUDIO_PROXY` | string | `""` | 上游请求出口代理（`http://` / `https://` / `socks5://`）；设为 `direct` 强制直连 |
 | `AISTUDIO_DATA_DIR` | string | `data/` | 持久化数据根目录（含 `accounts/`、`browser_instances.json`、`launcher_prefs.json`、`gateway.log`、`errors.jsonl`） |
 | `AISTUDIO_CONFIG_FILE` | string | `config.yaml` | 主配置文件路径 |
 | `AISTUDIO_DEFAULT_TEXT_MODEL` | string | `gemini-flash-latest` | 默认文本与回落模型 |
@@ -338,10 +348,10 @@ if response.function_calls:
 内置静态编译的前端控制台（访问 `http://localhost:8080`），采用电光靛蓝配色与顶部/登录页一键切换的**白天 / 夜间模式**：
 
 - **模型额度总览 (`/`)**：以进度条 + 剩余/总次数直观展示所有可用模型余量，支持余量筛选、重置时刻设定、模型变体（`-stream` / `-fake` / `-nt`）一键复制与分账号明细弹窗。
-- **账号与号池 (`/accounts`)**：按 `Cookie 凭据组` 与来源浏览器标识折叠管理所有子账号，支持一键导入全部 Cookie、手动文本导入、批量启用/停用/清冷却。
-- **Cookie 续期 (`/cookies`)**：集中管理多浏览器与多配置文件（实时在线状态、重命名、启动时是否自动打开 PG、单配置导入账号），以及即时生效的网关/扩展自动续期间隔设置。
-- **日志与报错 (`/diagnostics`)**：实时查看 `data/gateway.log` 运行日志、`data/errors.jsonl` 持久化报错详情与实时请求调用记录。
-- **系统配置 (`/settings`)**：API Key 管理、局域网/公网/域名接入指南、抗截断/假流式增强设置、实时模型探测与可视化 YAML 配置编辑。
+- **账号与号池 (`/accounts`)**：按 `Cookie 凭据组` 与来源浏览器标识折叠管理所有子账号，支持一键导入全部 Cookie、手动文本导入、批量启用/停用/清冷却；探活异常会以警告提示当前代理。
+- **Cookie 续期 (`/cookies`)**：集中管理多浏览器与多配置文件（实时在线状态、重命名、启动时是否自动打开 PG、单配置导入账号），以及即时生效的网关/扩展自动续期间隔设置；`打开 PG 登录` 会使用账号所属浏览器配置与其 `u` 索引。
+- **日志与报错 (`/diagnostics`)**：实时查看 `data/gateway.log` 运行日志、`data/errors.jsonl` 持久化报错详情与实时请求调用记录，并展示当前生效代理、来源和强制直连开关。
+- **系统配置 (`/settings`)**：API Key 管理、局域网/公网/域名接入指南、抗截断/假流式增强设置、实时模型探测、可视化 YAML 配置编辑，以及代理状态/强制直连控制。
 
 ---
 

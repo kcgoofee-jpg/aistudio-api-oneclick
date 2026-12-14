@@ -17,6 +17,14 @@
   <a href="./README.md">中文文档</a>
 </p>
 
+> **Recent Updates (2026-12-14)**
+>
+> - **Proxy probe hardening**: startup stays direct/TUN when the system proxy is explicitly disabled; fallback port probing now verifies a real HTTP `CONNECT` response, avoiding false positives on ports such as 8889 occupied by Node.js/Web services.
+> - **Visible account probe failures**: network/proxy probe errors log a `WARNING` with the active proxy, and extension import-all returns `probe_failed`, `proxy_url`, and `warnings` so the UI no longer silently creates an unidentified Free account.
+> - **Account-bound verification browser**: verification and PG-login buttons resolve the account's bound browser profile and open its own `u/{auth_user}` page. Missing bindings or unavailable browser executables return a clear error instead of falling back to the system browser at `u/0`.
+> - **Proxy status and force-direct**: `/config`, Settings, and Diagnostics show the effective proxy and its source (environment / system / auto-probe / runtime force-direct), with a runtime toggle applied to both the HTTP pool and `waa-signer`.
+> - Bundled Chrome/Edge and Firefox sync extensions are now **v2.3.0**; packaging excludes `data/`, `dumps/`, `.venv/`, logs, cookies, and local environment files.
+
 ---
 
 ## Table of Contents
@@ -47,7 +55,7 @@
 | Module | Description |
 |---|---|
 | **Dual Protocol (OpenAI + Gemini)** | Provides OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/images/generations`) alongside native Gemini `/v1beta/...` endpoints sharing the same account pool |
-| **Dedicated PG Sync Extension (`v2.1.0`)** | Replaces Playwright headless popups (often blocked by Google security checks) with a built-in Chrome/Edge MV3 extension scoped strictly to `*.google.com` and the local gateway |
+| **Dedicated PG Sync Extension (`v2.3.0`)** | Replaces Playwright headless popups (often blocked by Google security checks) with bundled Chrome/Edge MV3 and Firefox extensions scoped strictly to `*.google.com` and the local gateway |
 | **First-Run Risk Consent & Choice** | On first launch, `start.bat` / [launcher.ps1](scripts/launcher.ps1) explains permissions and asks consent before guiding Chrome or Edge installation; declining enters manual Cookie import mode |
 | **Multi-Browser & Multi-Profile Pooling** | Breaks the 10-Google-account-per-browser limit by running the extension across Chrome, Edge, and multiple browser profiles (`Default`, `Profile 1`, `Profile 2`…), isolating each into `Cookie Group #1 / #2 / #3…` by `instance_id` |
 | **Strict Sync vs. Import Boundary** | Background sync, keepalive, and `401` recovery strictly **update existing pool accounts only**; full multi-session probing (`u/0..u/N`) only adds new accounts when you trigger one-click import |
@@ -56,6 +64,8 @@
 | **Indigo Light / Dark Web Console** | 5-page Vue 3 console (Quota Overview, Accounts & Pool, Cookie Sync, Diagnostics/Logs, Settings) with instant persistent Day/Night theme switching |
 | **LAN / Public / Domain Ready** | Binds `0.0.0.0:8080` with proxy header support and CORS enabled for public API paths (`/v1/*`, `/v1beta/*`, `/health`); built-in LAN IP detection and Nginx / Caddy / Cloudflare Tunnel templates |
 | **Local WAA IPC Signing** | Lightweight local Go `waa-signer` daemon (SpiderMonkey 152) over stdio IPC with 5-stage 403 self-healing |
+| **Account-Bound Browser Verification** | Verification opens the browser profile to which the account belongs and targets that account's own `u/{auth_user}` index instead of the default browser and `u/0` |
+| **Proxy Diagnostics & Force Direct** | Startup avoids blind port scans, auto-probing validates an HTTP proxy handshake, and Settings/Diagnostics expose the effective proxy, source, and a runtime force-direct toggle |
 
 > [!NOTE]
 > **Automatic Restart on Code Updates**: When a previous gateway process is already running on port `8080`, running `start.bat` again checks file timestamps under `src/aistudio_api` and automatically restarts stale processes.
@@ -67,7 +77,7 @@
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │  Multiple Browsers / Profiles (Chrome / Edge Profile 1, 2, 3...)     │
-│  [AI Studio PG Cookie Sync v2.1.0] ---> /pool/extension/sync         │
+│  [AI Studio PG Cookie Sync v2.3.0] ---> /pool/extension/sync         │
 └───────────────────────────────────────┬──────────────────────────────┘
                                         │ Update-only / Explicit Import-All
 ┌───────────────────────────────────────▼──────────────────────────────┐
@@ -336,10 +346,10 @@ if response.function_calls:
 Served directly at `http://localhost:8080` with an indigo palette and instant Day/Night theme toggle:
 
 - **Model Quota Overview (`/`)**: Progress bars and remaining/total request counts per model, reset countdown editor, and one-click model variant copy.
-- **Accounts & Pool (`/accounts`)**: Accounts grouped by `Cookie Credential Group` and source browser profile, bulk toggle/clear-cooldown, and one-click browser Cookie import.
-- **Cookie Sync (`/cookies`)**: Multi-browser/profile status cards, per-profile auto-launch switch & rename, single-profile import, and instant keepalive interval settings.
-- **Diagnostics (`/diagnostics`)**: Live backend logs (`data/gateway.log`), persisted error records (`data/errors.jsonl`), and request activity feed.
-- **Settings (`/settings`)**: API Key manager, LAN/Public/Domain setup assistant, enhancement toggles, live model probing, and visual `config.yaml` editor.
+- **Accounts & Pool (`/accounts`)**: Accounts grouped by `Cookie Credential Group` and source browser profile, bulk toggle/clear-cooldown, and one-click browser Cookie import; probe failures warn with the active proxy.
+- **Cookie Sync (`/cookies`)**: Multi-browser/profile status cards, per-profile auto-launch switch & rename, single-profile import, and instant keepalive interval settings; "Open PG Login" uses the account's bound browser profile and `u` index.
+- **Diagnostics (`/diagnostics`)**: Live backend logs (`data/gateway.log`), persisted error records (`data/errors.jsonl`), request activity feed, plus effective proxy/source and a force-direct toggle.
+- **Settings (`/settings`)**: API Key manager, LAN/Public/Domain setup assistant, enhancement toggles, live model probing, visual `config.yaml` editor, and proxy status/force-direct controls.
 
 ---
 

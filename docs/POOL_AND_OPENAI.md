@@ -354,7 +354,7 @@ Google 有时会要求账号先过身份验证（上游 403 里带 `must be veri
 
 ```json
 {"error":{"code":403,
-          "message":"账号 acc_xxx 需要完成 Google 身份验证，本请求已中止。请用浏览器打开 https://aistudio.google.com 完成验证（注意保持与导入 Cookie 时一致的网络出口），然后到号池管理点「已完成验证」恢复该账号。",
+          "message":"账号 acc_xxx 需要完成 Google 身份验证，本请求已中止。请点号池页的「打开验证页」，系统会在该账号所属的浏览器配置中打开它自己的 u/索引页面（注意保持与导入 Cookie 时一致的网络出口），完成后到号池管理点「已完成验证」恢复该账号。",
           "status":"PERMISSION_DENIED",
           "error_id":"err_xxx"}}
 ```

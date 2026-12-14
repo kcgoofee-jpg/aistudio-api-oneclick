@@ -1,6 +1,7 @@
 import { request } from './client.ts'
 import type {
   ActivitySnapshot,
+  AccountBrowserOpenResult,
   BackendLogsResponse,
   BrowsersOverviewResponse,
   CookieKeepalive,
@@ -140,6 +141,10 @@ export const poolApi = {
     needs_login?: boolean
     message?: string
     error?: string
+    probe_failed?: boolean
+    probe_errors?: string[]
+    proxy_url?: string | null
+    warnings?: string[]
   }> {
     return request('/pool/extension/trigger', {
       method: 'POST',
@@ -161,9 +166,22 @@ export const poolApi = {
     })
   },
 
+  /** 在账号绑定浏览器配置中打开它自己的 u/索引页面 */
+  openAccountBrowser(accountId: string): Promise<AccountBrowserOpenResult> {
+    return request<AccountBrowserOpenResult>(
+      `/accounts/${encodeURIComponent(accountId)}/open-browser`,
+      { method: 'POST' },
+    )
+  },
+
   /** 打开真浏览器窗口登录一次，成功后自动抓取新 Cookie */
-  browserLogin(accountId: string): Promise<{ started: boolean; error?: string }> {
-    return request<{ started: boolean; error?: string }>(
+  browserLogin(accountId: string): Promise<{
+    started: boolean
+    manual_only?: boolean
+    error?: string
+    opened_browser?: AccountBrowserOpenResult
+  }> {
+    return request(
       `/accounts/${encodeURIComponent(accountId)}/browser-login`,
       { method: 'POST' },
     )

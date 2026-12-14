@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 public_router = APIRouter()
 protected_router = APIRouter()
+_BACKGROUND_TASKS: set[object] = set()
 
 
 def health_response() -> HealthResponse:
@@ -272,7 +273,7 @@ class ConfigYamlUpdateRequest(BaseModel):
 @protected_router.get("/config")
 async def get_system_config() -> dict[str, object]:
     """获取系统运行配置与 config.yaml 内容。"""
-    from aistudio_api.config import settings
+    from aistudio_api.config import get_proxy_status, settings
     from aistudio_api.infrastructure.utils.logger import (
         get_dump_dir,
         get_log_level,
@@ -292,12 +293,17 @@ async def get_system_config() -> dict[str, object]:
     )
 
     signer_proc = get_signer_process()
+    proxy = get_proxy_status()
     return {
         "port": settings.port,
         "signer_mode": "local_ipc",
         "signer_ready": is_signer_binary_ready(),
         "signer_running": signer_proc.is_running,
-        "proxy_configured": bool(settings.proxy_url),
+        "proxy_configured": bool(proxy["configured"]),
+        "proxy_url": proxy["url"],
+        "proxy_source": proxy["source"],
+        "proxy_source_label": proxy["source_label"],
+        "proxy": proxy,
         "auth_enabled": settings.auth_enabled,
         "yaml_content": yaml_content,
         "log_level": get_log_level(),
@@ -306,6 +312,33 @@ async def get_system_config() -> dict[str, object]:
         "dump_to_file": is_dump_to_file_enabled(),
         "dump_dir": str(get_dump_dir()),
     }
+
+
+class ProxyModeRequest(BaseModel):
+    mode: Literal["direct", "auto"]
+
+
+@protected_router.get("/config/proxy")
+async def get_proxy_config() -> dict[str, object]:
+    """返回当前生效的上游代理、来源与强直连状态。"""
+    from aistudio_api.config import get_proxy_status
+
+    return get_proxy_status()
+
+
+@protected_router.put("/config/proxy")
+async def update_proxy_mode(req: ProxyModeRequest) -> dict[str, object]:
+    """切换运行时上游代理模式：强制直连或恢复环境变量/系统代理自动检测。"""
+    from aistudio_api.config import set_proxy_mode
+
+    result = set_proxy_mode(req.mode)
+    logger.info(
+        "代理模式已更新: mode=%s, url=%s, source=%s",
+        req.mode,
+        result.get("url") or "直连/TUN",
+        result.get("source"),
+    )
+    return result
 
 
 @protected_router.get("/config/defaults")
@@ -631,7 +664,9 @@ class PoolImportRequest(BaseModel):
     name_prefix: str = "Google Account"
     group: str = "default"
     verify: bool = True  # 导入时顺便探活，直接告诉这套 Cookie 还能不能用
-    dedupe: bool = True  # 同一登录会话只更新 Cookie，不重复建号（浏览器扩展定时推送时必需）
+    dedupe: bool = (
+        True  # 同一登录会话只更新 Cookie，不重复建号（浏览器扩展定时推送时必需）
+    )
 
 
 def _extract_json_blocks(text: str) -> list[str]:
@@ -767,6 +802,9 @@ async def pool_overview(
         get_quota_reset_info,
     )
     from aistudio_api.domain.errors import is_captcha_challenge_payload
+    from aistudio_api.infrastructure.browser.extension_bridge import (
+        build_account_pg_url,
+    )
     from aistudio_api.infrastructure.utils import activity_log, error_log
 
     rotator = runtime_state.rotator
@@ -836,7 +874,7 @@ async def pool_overview(
                     "kind": "captcha"
                     if is_captcha_challenge_payload(str(acc.verification_reason or ""))
                     else "account",
-                    "verify_url": "https://aistudio.google.com/",
+                    "verify_url": build_account_pg_url(acc.auth_user),
                 }
                 for acc in needing_verification
             ],
@@ -907,7 +945,9 @@ async def pool_models_live(
         replies = dict(results)
         failed = [k for k, v in replies.items() if v != "ok"]
         if failed:
-            warnings.append(f"{len(failed)} 个模型探活失败（可能是该账号不可用/额度不足）")
+            warnings.append(
+                f"{len(failed)} 个模型探活失败（可能是该账号不可用/额度不足）"
+            )
 
     from aistudio_api.infrastructure.gateway.model_defaults import (
         resolve_model_token_limits,
@@ -923,16 +963,21 @@ async def pool_models_live(
         raw_out = item.get("outputTokenLimit")
         in_limit = (
             int(raw_in)
-            if isinstance(raw_in, (int, float)) and not isinstance(raw_in, bool) and int(raw_in) > 0
+            if isinstance(raw_in, (int, float))
+            and not isinstance(raw_in, bool)
+            and int(raw_in) > 0
             else def_in
         )
         out_limit = (
             int(raw_out)
-            if isinstance(raw_out, (int, float)) and not isinstance(raw_out, bool) and int(raw_out) > 0
+            if isinstance(raw_out, (int, float))
+            and not isinstance(raw_out, bool)
+            and int(raw_out) > 0
             else def_out
         )
         variants_list = [
-            f"{model_id}-{suffix}" for suffix, _, _ in supported_channels_for_model(model_id)
+            f"{model_id}-{suffix}"
+            for suffix, _, _ in supported_channels_for_model(model_id)
         ]
         rows.append(
             {
@@ -1023,9 +1068,7 @@ async def pool_cookies_update(
         )
     mode = payload.get("browser_mode")
     if mode is not None and str(mode) not in ("hidden", "headless", "off"):
-        raise HTTPException(
-            400, detail="browser_mode 只能是 hidden / headless / off"
-        )
+        raise HTTPException(400, detail="browser_mode 只能是 hidden / headless / off")
     cfg = set_cookie_keepalive(payload)
     from aistudio_api.infrastructure.browser import extension_bridge
 
@@ -1072,9 +1115,7 @@ async def pool_activity_clear() -> dict[str, object]:
 
 
 @protected_router.get("/pool/logs")
-async def pool_logs(
-    limit: int = 200, level: str | None = None
-) -> dict[str, object]:
+async def pool_logs(limit: int = 200, level: str | None = None) -> dict[str, object]:
     """实时后端运行日志（含启动、请求、Cookie 同步、告警与错误）。"""
     from aistudio_api.infrastructure.utils.logger import (
         get_log_level,
@@ -1185,9 +1226,7 @@ async def pool_model_quotas(
                 if chat_only and not is_chat:
                     continue
                 seen_ids.add(mid)
-                model_entries.append(
-                    {"id": mid, "displayName": mid, "chat": is_chat}
-                )
+                model_entries.append({"id": mid, "displayName": mid, "chat": is_chat})
 
     active_accounts = [
         acc
@@ -1222,7 +1261,8 @@ async def pool_model_quotas(
             today_models = st.get("today_models")
             m_usage = (
                 today_models.get(mid)
-                if isinstance(today_models, dict) and isinstance(today_models.get(mid), dict)
+                if isinstance(today_models, dict)
+                and isinstance(today_models.get(mid), dict)
                 else {}
             )
             acc_used = int(m_usage.get("requests") or 0)
@@ -1283,7 +1323,9 @@ async def pool_model_quotas(
         raw_model_dis_vars = disabled_variants_map.get(lower_mid)
         model_dis_vars = {
             str(x).strip()
-            for x in (raw_model_dis_vars if isinstance(raw_model_dis_vars, list) else ())
+            for x in (
+                raw_model_dis_vars if isinstance(raw_model_dis_vars, list) else ()
+            )
         }
         raw_model_thinking = enabled_thinking_map.get(lower_mid)
         model_thinking = (
@@ -1337,19 +1379,29 @@ async def pool_model_quotas(
                     "variants_enabled": variants_enabled,
                     "thinking_enabled": thinking_enabled,
                     "image_default": {
-                        "aspect_ratio": str(model_img_def.get("aspect_ratio") or "auto"),
+                        "aspect_ratio": str(
+                            model_img_def.get("aspect_ratio") or "auto"
+                        ),
                         "image_size": str(model_img_def.get("image_size") or "auto"),
                     }
                     if is_image
                     else None,
-                    "image_variants_enabled": image_variants_enabled if is_image else None,
+                    "image_variants_enabled": image_variants_enabled
+                    if is_image
+                    else None,
                 },
                 "accounts": account_details,
             }
         )
 
     # 可用模型优先排在前面，按剩余次数/名称排序
-    status_order = {"available": 0, "low": 1, "cooling": 2, "locked": 3, "unavailable": 4}
+    status_order = {
+        "available": 0,
+        "low": 1,
+        "cooling": 2,
+        "locked": 3,
+        "unavailable": 4,
+    }
     cards.sort(
         key=lambda c: (
             status_order.get(str(c["status"]), 9),
@@ -1571,9 +1623,7 @@ async def get_pool_experimental_routing(
 
     routing = get_configured_experimental_routing()
     raw_am = routing.get("account_models")
-    account_models: dict[str, list[str]] = (
-        raw_am if isinstance(raw_am, dict) else {}
-    )
+    account_models: dict[str, list[str]] = raw_am if isinstance(raw_am, dict) else {}
 
     rotator_stats: dict[str, dict[str, object]] = (
         runtime_state.rotator.get_all_stats() if runtime_state.rotator else {}
@@ -1586,9 +1636,7 @@ async def get_pool_experimental_routing(
                 hidden_disabled_count += 1
                 continue
             st = rotator_stats.get(acc.id, {})
-            today_models = (
-                st.get("today_models") if isinstance(st, dict) else {}
-            )
+            today_models = st.get("today_models") if isinstance(st, dict) else {}
             accounts_list.append(
                 {
                     "id": acc.id,
@@ -1695,9 +1743,7 @@ async def update_pool_experimental_routing(
         "same_tier_failover": bool(current.get("same_tier_failover", True))
         if req.same_tier_failover is None
         else bool(req.same_tier_failover),
-        "independent_model_quotas": bool(
-            current.get("independent_model_quotas", True)
-        )
+        "independent_model_quotas": bool(current.get("independent_model_quotas", True))
         if req.independent_model_quotas is None
         else bool(req.independent_model_quotas),
     }
@@ -1929,7 +1975,7 @@ async def pool_import(
                             "name": target_acc.name,
                             "index": index,
                             "verdict": "updated",
-                            "verdict_note": f"同一登录会话，已同步更新 {len(set([target_acc.id, *synced_ids]))} 个账号 Cookie",
+                            "verdict_note": f"同一登录会话，已同步更新 {len({target_acc.id, *synced_ids})} 个账号 Cookie",
                         }
                     )
                     continue
@@ -2074,7 +2120,9 @@ async def pool_import(
                     if tier:
                         service.update_account_tier(aid, tier)
 
-        _asyncio.create_task(_enrich_imported(new_ids))
+        enrich_task = _asyncio.create_task(_enrich_imported(new_ids))
+        _BACKGROUND_TASKS.add(enrich_task)
+        enrich_task.add_done_callback(_BACKGROUND_TASKS.discard)
 
     logger.info(
         "号池批量导入完成: 成功=%d, 失败=%d, 识别块数=%d, 缺 Cookie 提示=%d",
@@ -2331,7 +2379,7 @@ def _detect_lan_ipv4_addresses() -> list[str]:
 
     def _add(ip: str) -> None:
         ip = ip.strip()
-        if not ip or ip in seen or ip.startswith("127.") or ip.startswith("169.254."):
+        if not ip or ip in seen or ip.startswith(("127.", "169.254.")):
             return
         try:
             addr = ipaddress.IPv4Address(ip)
@@ -2359,7 +2407,7 @@ def _detect_lan_ipv4_addresses() -> list[str]:
 
     # 将常见真实局域网 IP（192.168/10/172.16-31）排在 198.18.x.x（TUN 代理虚拟网卡）和 .56.1 之前
     def _ip_priority(ip: str) -> tuple[int, int]:
-        if ip.startswith("198.18.") or ip.startswith("198.19."):
+        if ip.startswith(("198.18.", "198.19.")):
             return (2, 0)
         if ip.endswith(".56.1"):
             return (1, 0)
@@ -2373,25 +2421,35 @@ def _detect_lan_ipv4_addresses() -> list[str]:
 async def pool_network_info(request: Request) -> dict[str, object]:
     """返回局域网/公网/域名调用所需的本机网络信息与安全配置检查结果。"""
     from aistudio_api.config import settings
-    from aistudio_api.infrastructure.gateway.model_defaults import get_configured_api_keys
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_api_keys,
+    )
 
     lan_ips = _detect_lan_ipv4_addresses()
     port = settings.port
     configured_keys = get_configured_api_keys() | settings.api_keys
-    host_header = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip()
-    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    host_header = (
+        request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    ).strip()
+    scheme = (
+        (request.headers.get("x-forwarded-proto") or request.url.scheme or "http")
+        .split(",")[0]
+        .strip()
+    )
 
     return {
         "port": port,
         "listen_host": "0.0.0.0",
         "lan_ips": lan_ips,
         "primary_lan_ip": lan_ips[0] if lan_ips else None,
-        "current_origin": f"{scheme}://{host_header}" if host_header else f"http://127.0.0.1:{port}",
+        "current_origin": f"{scheme}://{host_header}"
+        if host_header
+        else f"http://127.0.0.1:{port}",
         "api_key_configured": bool(configured_keys),
         "api_key_count": len(configured_keys),
         "web_password_configured": bool(settings.auth_enabled),
         "firewall_cmd_ps": (
             f'New-NetFirewallRule -DisplayName "aistudio-api-{port}" '
-            f'-Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Private'
+            f"-Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Private"
         ),
     }

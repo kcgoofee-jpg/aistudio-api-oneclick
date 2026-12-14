@@ -200,6 +200,18 @@ export interface BrowserInstanceInfo {
   accounts: BrowserAccountSummary[]
 }
 
+export interface AccountBrowserOpenResult {
+  ok: boolean
+  account_id?: string
+  auth_user?: string
+  profile_key?: string
+  browser_label?: string
+  browser_exe?: string
+  profile_dir?: string
+  url?: string
+  error?: string
+}
+
 export interface BrowsersOverviewResponse {
   profiles: BrowserProfileInfo[]
   instances: BrowserInstanceInfo[]

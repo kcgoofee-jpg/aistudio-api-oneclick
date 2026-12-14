@@ -53,9 +53,17 @@ logger = get_logger("server")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from aistudio_api.config import get_proxy_status
     from aistudio_api.infrastructure.waa.daemon import (
         ensure_signer_ready,
         stop_signer_daemon,
+    )
+
+    proxy = get_proxy_status()
+    logger.info(
+        "上游网络出口: %s（来源：%s）",
+        proxy["url"] or "直连/TUN",
+        proxy["source_label"],
     )
 
     # 启动时预热本地 WAA IPC 签名子进程
@@ -208,7 +216,9 @@ async def lifespan(_app: FastAPI):
             if not keepalive_cfg.get("enabled", True):
                 await asyncio.sleep(30.0)
                 continue
-            interval_min = max(1.0, float(keepalive_cfg.get("interval_minutes", 5) or 5))
+            interval_min = max(
+                1.0, float(keepalive_cfg.get("interval_minutes", 5) or 5)
+            )
             rotate_after = max(30.0, interval_min * 60.0 * 0.8)
             sleep_for = max(15.0, min(60.0, interval_min * 60.0 / 3.0))
             try:
@@ -432,6 +442,8 @@ async def _extension_cors(request: Request, call_next):
             "Content-Type, Authorization, x-goog-api-key, x-api-key",
         )
     return response
+
+
 app.include_router(system_public_router)
 app.include_router(system_protected_router, dependencies=[Depends(require_web_auth)])
 app.include_router(
@@ -470,10 +482,14 @@ async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONR
     active_account = None
     if generation_path and attempt_acc.get("model"):
         active_account = (
-            runtime_state.account_service.get_active_account()
-            if runtime_state.account_service
+            (
+                runtime_state.account_service.get_active_account()
+                if runtime_state.account_service
+                else None
+            )
+            if not attempt_acc.get("account_id")
             else None
-        ) if not attempt_acc.get("account_id") else None
+        )
     resolved_id = attempt_acc.get("account_id") or (
         active_account.id if active_account else None
     )
@@ -484,11 +500,7 @@ async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONR
         active_account.auth_user if active_account else None
     )
     # 上下文里只有账号 id（按 auth 文件路径定位）时，补查一次邮箱
-    if (
-        resolved_id
-        and not resolved_email
-        and runtime_state.account_service is not None
-    ):
+    if resolved_id and not resolved_email and runtime_state.account_service is not None:
         looked_up = runtime_state.account_service.get_account(resolved_id)
         if looked_up is not None:
             resolved_email = looked_up.email

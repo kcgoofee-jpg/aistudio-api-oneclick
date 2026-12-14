@@ -102,15 +102,13 @@ class LocalSignerProcess:
     def _build_command(
         self, bin_path: Path, *, proxy_override: str | None = None
     ) -> list[str]:
-        from aistudio_api.config import get_current_proxy_url, resolve_data_dir
+        from aistudio_api.config import resolve_data_dir, settings
 
         state_dir = resolve_data_dir() / "waa_workers"
         state_dir.mkdir(parents=True, exist_ok=True)
         cmd = [str(bin_path), "-state-dir", str(state_dir)]
         proxy = (
-            proxy_override
-            if proxy_override is not None
-            else (get_current_proxy_url() or "")
+            proxy_override if proxy_override is not None else (settings.proxy_url or "")
         ).strip()
         # 始终显式传 -proxy（直连/TUN 时传 ""），防止 waa-signer 触发内部 discoverProxy() 偷偷连回残留本地端口
         cmd.extend(["-proxy", proxy])
@@ -124,12 +122,12 @@ class LocalSignerProcess:
 
     async def ensure_started(self) -> None:
         """Start the local waa-signer IPC child process if not already running (auto-restarts on proxy switch)."""
-        from aistudio_api.config import get_current_proxy_url
+        from aistudio_api.config import settings
 
         loop = self._ensure_loop_primitives()
         assert self._start_lock is not None
         async with self._start_lock:
-            current_proxy = (get_current_proxy_url() or "").strip() or None
+            current_proxy = (settings.proxy_url or "").strip() or None
             if self.is_running:
                 if current_proxy == self._active_proxy:
                     return
@@ -194,7 +192,9 @@ class LocalSignerProcess:
             proxy_hint = (
                 cmd[cmd.index("-proxy") + 1] if "-proxy" in cmd else ""
             ) or "直连/TUN"
-            logger.info("启动本地 WAA IPC 签名进程: %s (proxy=%s)", bin_path, proxy_hint)
+            logger.info(
+                "启动本地 WAA IPC 签名进程: %s (proxy=%s)", bin_path, proxy_hint
+            )
             self._ready_future = loop.create_future()
             self._pending.clear()
             self._proc = await asyncio.create_subprocess_exec(*cmd, **popen_kwargs)  # type: ignore[arg-type]

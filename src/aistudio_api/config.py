@@ -157,7 +157,9 @@ def discover_auth_file() -> str | None:
     return None
 
 
-def _normalize_proxy_url(raw: str | None, *, default_scheme: str = "http") -> str | None:
+def _normalize_proxy_url(
+    raw: str | None, *, default_scheme: str = "http"
+) -> str | None:
     """将各种代理格式规范为带协议头的 URL（兼容 httpx 与 Go waa-signer）。"""
     if not raw:
         return None
@@ -179,7 +181,12 @@ def _normalize_proxy_url(raw: str | None, *, default_scheme: str = "http") -> st
             v = val.strip()
             if k and v:
                 mapping[k] = v
-        for key, scheme in (("https", "http"), ("http", "http"), ("socks", "socks5"), ("socks5", "socks5")):
+        for key, scheme in (
+            ("https", "http"),
+            ("http", "http"),
+            ("socks", "socks5"),
+            ("socks5", "socks5"),
+        ):
             if key in mapping:
                 return _normalize_proxy_url(mapping[key], default_scheme=scheme)
         return None
@@ -376,20 +383,49 @@ def _discover_windows_system_proxy() -> str | None:
     return None
 
 
+def _is_http_proxy_endpoint(proxy_url: str | None, *, timeout: float = 0.2) -> bool:
+    """确认本地监听端口确实是可用的 HTTP 代理，而不是普通 Web / Node.js 服务。
+
+    仅做 TCP 连通检查会把恰好占用 8889 等常见代理端口的开发服务误判为代理。
+    这里发送一次 ``CONNECT aistudio.google.com:443``，只有代理返回 ``HTTP/1.x 200``
+    才认定为 HTTP 代理；普通服务常见的 400/404/非 HTTP 响应都会被拒绝。
+    """
+    if not proxy_url:
+        return False
+    try:
+        parsed = urlparse(proxy_url)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").strip()
+        port = parsed.port
+        if scheme not in ("http", "https") or not host or not port:
+            return False
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            s.sendall(
+                b"CONNECT aistudio.google.com:443 HTTP/1.1\r\n"
+                b"Host: aistudio.google.com:443\r\n"
+                b"Proxy-Connection: keep-alive\r\n\r\n"
+            )
+            data = b""
+            while len(data) < 512 and b"\r\n" not in data:
+                chunk = s.recv(256)
+                if not chunk:
+                    break
+                data += chunk
+        return bool(re.match(rb"^HTTP/\d+(?:\.\d+)?\s+200\b", data, re.IGNORECASE))
+    except Exception:
+        return False
+
+
 def _probe_common_local_proxy_ports(*, exclude: str | None = None) -> str | None:
-    """按需探测常见本地代理端口（仅在首次初始化、代理切换触发或网络故障自愈时调用，平时绝不扫描）。"""
+    """按需探测常见本地代理端口，并用 HTTP CONNECT 握手排除撞埠的普通服务。"""
     exclude_norm = (exclude or "").strip().lower()
     for port in _COMMON_LOCAL_PROXY_PORTS:
         cand = f"http://127.0.0.1:{port}"
         if exclude_norm and cand.lower() == exclude_norm:
             continue
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(0.05)
-                if s.connect_ex(("127.0.0.1", port)) == 0:
-                    return cand
-        except Exception:
-            pass
+        if _is_http_proxy_endpoint(cand):
+            return cand
     return None
 
 
@@ -411,7 +447,7 @@ def _read_env_proxy_signature() -> tuple[str | None, str | None]:
     return (None, None)
 
 
-def discover_proxy_url(*, allow_port_probe: bool = True) -> str | None:
+def discover_proxy_url(*, allow_port_probe: bool = False) -> str | None:
     kind, raw = _read_env_proxy_signature()
     if kind == "explicit":
         return _normalize_proxy_url(raw)
@@ -461,8 +497,8 @@ def _resolve_proxy_from_signatures(
                 value = cand
         if value is None and pac_url:
             value = _extract_proxy_from_pac(pac_url)
-            if value is None and allow_probe:
-                value = _probe_common_local_proxy_ports(exclude=exclude_port)
+        # 启动阶段若系统代理明确关闭，allow_probe 为 False，保持直连/TUN，绝不猜本地端口；
+        # 真正的网络失败会走 refresh_proxy_on_network_error()，显式允许后才重新探测。
         if value is None and allow_probe:
             value = _probe_common_local_proxy_ports(exclude=exclude_port)
         return value
@@ -490,12 +526,27 @@ def get_current_proxy_url(
             return _PROXY_STATE_VALUE
 
         sig_changed = _PROXY_STATE_INITIALIZED and current_sig != _PROXY_STATE_SIGNATURE
-        # 仅在首次初始化、显式 probe_ports、或系统代理开启/PAC 变更后校验端口不可达时才探测本地端口；
-        # 若用户显式把系统代理从开启关成关闭（例如切去 TUN），直接切回 None（直连/TUN）而不强行扫描。
-        allow_probe = (not _PROXY_STATE_INITIALIZED) or probe_ports
+        # 启动阶段默认只信任环境变量/系统代理；系统代理明确关闭时保持直连/TUN，不盲扫本地端口。
+        # 仅当 Windows 明确开启系统代理或配置了 PAC 时，才允许在启动时校验/回退探测常见端口。
+        allow_probe = probe_ports
+        if (
+            not _PROXY_STATE_INITIALIZED
+            and win_sig is not None
+            and (win_sig[0] == 1 or bool(win_sig[2]))
+        ):
+            allow_probe = True
         # 首次初始化同样校验注册表记录的本地代理端口是否真在监听，防止残留死端口导致首次启动直接超时
-        verify_local = (not _PROXY_STATE_INITIALIZED) or force_refresh or sig_changed or probe_ports
-        if sig_changed and win_sig is not None and (win_sig[0] == 1 or bool(win_sig[2])):
+        verify_local = (
+            (not _PROXY_STATE_INITIALIZED)
+            or force_refresh
+            or sig_changed
+            or probe_ports
+        )
+        if (
+            sig_changed
+            and win_sig is not None
+            and (win_sig[0] == 1 or bool(win_sig[2]))
+        ):
             allow_probe = True
 
         value = _resolve_proxy_from_signatures(
@@ -519,7 +570,14 @@ def refresh_proxy_on_network_error(
     返回 ``(new_proxy_url, changed)``。典型场景：用户运行途中关闭 TUN 切到系统代理，
     或切换代理软件导致端口变更，当前连接报错后自动探测新端口并热切。
     """
-    global _PROXY_STATE_INITIALIZED, _PROXY_STATE_SIGNATURE, _PROXY_STATE_VALUE, _LAST_ERROR_PROBE_TS
+    global \
+        _PROXY_STATE_INITIALIZED, \
+        _PROXY_STATE_SIGNATURE, \
+        _PROXY_STATE_VALUE, \
+        _LAST_ERROR_PROBE_TS
+
+    if getattr(settings, "_has_proxy_url_override", False):
+        return (settings._proxy_url_override, False)
 
     with _PROXY_STATE_LOCK:
         now = time.monotonic()
@@ -766,6 +824,11 @@ class Settings:
         self._proxy_url_override = value
         self._has_proxy_url_override = True
 
+    def reset_proxy_override(self) -> None:
+        """清除运行时覆盖，恢复环境变量/系统代理/自动探测流程。"""
+        self._proxy_url_override = None
+        self._has_proxy_url_override = False
+
     @property
     def auth_enabled(self) -> bool:
         """网页管理端鉴权是否开启。"""
@@ -773,3 +836,75 @@ class Settings:
 
 
 settings = Settings()
+
+
+def _classify_proxy_source(effective_url: str | None) -> tuple[str, str]:
+    """根据当前环境证据给出有效代理的来源（不重新扫描端口）。"""
+    env_kind, env_raw = _read_env_proxy_signature()
+    if getattr(settings, "_has_proxy_url_override", False):
+        if effective_url is None:
+            return "runtime_direct", "控制台强制直连"
+        return "runtime_override", "控制台手动指定"
+
+    if env_kind in ("explicit", "env"):
+        normalized = _normalize_proxy_url(env_raw)
+        if normalized == effective_url:
+            if env_kind == "explicit":
+                if normalized is None:
+                    return "env_direct", "环境变量 AISTUDIO_PROXY 指定直连"
+                return "env_explicit", "环境变量 AISTUDIO_PROXY"
+            return "env", "HTTP(S)_PROXY / ALL_PROXY 环境变量"
+
+    win_sig = _read_windows_system_proxy_signature()
+    if win_sig is not None:
+        enabled, server, pac_url = win_sig
+        system_url = _normalize_proxy_url(server) if enabled == 1 and server else None
+        if system_url and system_url == effective_url:
+            return "system", "Windows 系统代理"
+        if pac_url and effective_url:
+            return "pac", "Windows PAC 自动配置"
+        if effective_url:
+            return "auto_probe", "本地代理端口自动探测"
+        if enabled == 0 and not pac_url:
+            return "direct", "直连 / TUN（系统代理已关闭）"
+        return "direct", "直连 / TUN"
+
+    if effective_url:
+        return "auto_probe", "本地代理端口自动探测"
+    return "direct", "直连 / TUN"
+
+
+def get_proxy_status() -> dict[str, object]:
+    """返回当前生效代理、来源与运行时强直连状态，供 /config 和诊断 UI 展示。"""
+    effective_url = settings.proxy_url
+    source, source_label = _classify_proxy_source(effective_url)
+    env_kind, env_raw = _read_env_proxy_signature()
+    runtime_direct = (
+        bool(getattr(settings, "_has_proxy_url_override", False))
+        and effective_url is None
+    )
+    env_direct = env_kind == "explicit" and _normalize_proxy_url(env_raw) is None
+    win_sig = _read_windows_system_proxy_signature()
+    return {
+        "url": effective_url,
+        "configured": bool(effective_url),
+        "source": source,
+        "source_label": source_label,
+        "runtime_direct": runtime_direct,
+        "env_direct": env_direct,
+        "forced_direct": runtime_direct or env_direct,
+        "system_proxy_enabled": bool(win_sig and win_sig[0] == 1),
+    }
+
+
+def set_proxy_mode(mode: str) -> dict[str, object]:
+    """切换运行时代理模式：``direct`` 强制直连，``auto`` 恢复自动检测。"""
+    normalized = mode.strip().lower()
+    if normalized not in ("direct", "auto"):
+        raise ValueError("代理模式必须是 direct 或 auto")
+    if normalized == "direct":
+        settings.proxy_url = None
+    else:
+        settings.reset_proxy_override()
+        get_current_proxy_url(force_refresh=True)
+    return {"ok": True, **get_proxy_status()}

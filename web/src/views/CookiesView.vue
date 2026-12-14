@@ -141,9 +141,12 @@ async function importAllFromBrowsers(instanceId?: string) {
       reason: instanceId ? 'cookies_view_import_profile' : 'cookies_view_import_all',
     })
     if (res.ok) {
-      toast.success(
-        res.message || `导入完成：新增 ${res.imported_count ?? 0} 个，更新 ${res.updated_count ?? 0} 个`,
-      )
+      const message = res.message || `导入完成：新增 ${res.imported_count ?? 0} 个，更新 ${res.updated_count ?? 0} 个`
+      if (res.probe_failed || res.warnings?.length) {
+        toast.warning(message, 6000)
+      } else {
+        toast.success(message)
+      }
       await loadAll(false)
     } else {
       toast.error(res.error || '导入失败，请确认对应浏览器已登录 Google AI Studio (PG)')
@@ -216,7 +219,10 @@ async function browserLoginOne(accountId: string) {
       toast.error(res.error || '未能启动真实浏览器同步')
       return
     }
-    toast.success('已在您自己的浏览器打开 Google PG，请确认已登录对应账号，扩展会自动同步')
+    const opened = res.opened_browser
+    toast.success(
+      `已在 ${opened?.browser_label || '账号所属浏览器'} 打开 u/${opened?.auth_user || '0'} 的 Google PG，扩展会自动同步`,
+    )
     for (let i = 0; i < 60; i += 1) {
       await new Promise((r) => setTimeout(r, 2500))
       const st = await poolApi.browserLoginStatus(accountId)

@@ -475,8 +475,15 @@ async function markVerified(accountId: string) {
   }
 }
 
-function openVerifyPage(url: string) {
-  window.open(url || 'https://aistudio.google.com/', '_blank', 'noopener')
+async function openVerifyPage(accountId: string) {
+  try {
+    const res = await poolApi.openAccountBrowser(accountId)
+    toast.success(
+      `已在 ${res.browser_label || '账号所属浏览器'} 打开 u/${res.auth_user || '0'} 验证页`,
+    )
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '打开账号所属浏览器失败')
+  }
 }
 
 const apiOrigin = computed(() =>
@@ -610,7 +617,7 @@ usePolling(loadData, 15000)
               <span class="text-slate-400 font-mono">u/{{ acc.auth_user }}</span>
               <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">{{ acc.tier }}</span>
               <div class="ml-auto flex items-center gap-1.5">
-                <Button variant="outline" size="sm" @click="openVerifyPage(acc.verify_url)">
+                <Button variant="outline" size="sm" @click="openVerifyPage(acc.id)">
                   <ExternalLink class="h-3 w-3" /><span>打开验证页</span>
                 </Button>
                 <Button variant="primary" size="sm" @click="markVerified(acc.id)">

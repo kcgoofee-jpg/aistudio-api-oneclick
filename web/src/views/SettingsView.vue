@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { poolApi } from '@/api/pool.ts'
 import { systemApi } from '@/api/system.ts'
 import { useToastStore } from '@/stores/toast.ts'
@@ -32,6 +32,12 @@ const activeTab = ref<'access' | 'enhancements' | 'advanced'>('access')
 const config = ref<SystemConfig | null>(null)
 const enh = ref<EnhancementsConfig | null>(null)
 const savingEnh = ref(false)
+const proxySaving = ref(false)
+const proxyUrl = computed(() => config.value?.proxy?.url ?? config.value?.proxy_url ?? null)
+const proxySourceLabel = computed(
+  () => config.value?.proxy?.source_label ?? config.value?.proxy_source_label ?? '直连 / TUN（系统网络）',
+)
+const proxyRuntimeDirect = computed(() => Boolean(config.value?.proxy?.runtime_direct))
 const liveModels = ref<LiveModel[]>([])
 const liveLoading = ref(false)
 const liveChatOnly = ref(false)
@@ -88,6 +94,21 @@ async function saveEnhancements() {
     toast.error(err instanceof Error ? err.message : '保存失败')
   } finally {
     savingEnh.value = false
+  }
+}
+
+async function toggleDirectProxy() {
+  if (!config.value) return
+  proxySaving.value = true
+  try {
+    const nextMode = proxyRuntimeDirect.value ? 'auto' : 'direct'
+    await systemApi.setProxyMode(nextMode)
+    await loadConfig()
+    toast.success(nextMode === 'direct' ? '已切换为强制直连（本次运行）' : '已恢复自动代理检测')
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : '切换代理模式失败')
+  } finally {
+    proxySaving.value = false
   }
 }
 
@@ -310,13 +331,34 @@ onMounted(() => {
             <Globe class="w-4 h-4 text-amber-600" />
             <span>网络代理状态</span>
           </div>
-          <div class="text-base font-bold text-slate-900">
-            <span v-if="config?.proxy_configured" class="text-emerald-600 flex items-center gap-1">
-              <CheckCircle2 class="w-4 h-4" /> 已配置代理
-            </span>
-            <span v-else class="text-slate-500 text-sm">直连（系统网络）</span>
+          <div class="text-sm font-bold text-slate-900 font-mono break-all">
+            {{ proxyUrl || '直连 / TUN' }}
           </div>
-          <div class="text-[11px] text-slate-400 mt-1">支持 HTTP / SOCKS5</div>
+          <div class="text-[11px] text-slate-500 mt-1">来源：{{ proxySourceLabel }}</div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <span
+              v-if="proxyRuntimeDirect"
+              class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700"
+            >
+              强制直连中
+            </span>
+            <span
+              v-else-if="config?.proxy?.env_direct"
+              class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+            >
+              环境变量直连
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              :loading="proxySaving"
+              title="仅本次运行生效；重启后恢复环境变量/系统代理自动检测"
+              @click="toggleDirectProxy"
+            >
+              {{ proxyRuntimeDirect ? '恢复自动检测' : '强制直连' }}
+            </Button>
+          </div>
+          <div class="text-[11px] text-slate-400 mt-1">支持 HTTP / SOCKS5；开关仅本次运行生效</div>
         </div>
 
         <div class="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-2xs">

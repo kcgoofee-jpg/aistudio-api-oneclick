@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { poolApi } from '@/api/pool.ts'
+import { systemApi } from '@/api/system.ts'
 import { useToastStore } from '@/stores/toast.ts'
 import { usePolling } from '@/composables/usePolling.ts'
 import type { ActivityEntry, BackendLogEntry, ErrorRecord } from '@/types/pool.ts'
+import type { ProxyStatus } from '@/types/system.ts'
 import Button from '@/components/ui/Button.vue'
 import {
   Activity,
   AlertTriangle,
   ChevronDown,
   Copy,
+  Globe,
   Pause,
   Play,
   RefreshCw,
@@ -19,6 +22,31 @@ import {
 
 const toast = useToastStore()
 const activeTab = ref<'logs' | 'errors' | 'activity'>('logs')
+
+// 0. 当前生效的上游代理（来源与环境变量/系统代理/自动探测）
+const proxyStatus = ref<ProxyStatus | null>(null)
+const proxySaving = ref(false)
+
+async function loadProxyStatus() {
+  try {
+    proxyStatus.value = await systemApi.getProxyStatus()
+  } catch {
+    // 保留上次已知状态
+  }
+}
+
+async function toggleDirectProxy() {
+  proxySaving.value = true
+  try {
+    const nextMode = proxyStatus.value?.runtime_direct ? 'auto' : 'direct'
+    proxyStatus.value = await systemApi.setProxyMode(nextMode)
+    toast.success(nextMode === 'direct' ? '已切换为强制直连（本次运行）' : '已恢复自动代理检测')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '切换代理模式失败')
+  } finally {
+    proxySaving.value = false
+  }
+}
 
 // 1. 后端实时运行日志
 const logs = ref<BackendLogEntry[]>([])
@@ -203,12 +231,14 @@ async function copyLogsText() {
 }
 
 onMounted(() => {
+  void loadProxyStatus()
   void loadLogs()
   void loadErrors()
   void loadActivity()
 })
 
 usePolling(() => {
+  void loadProxyStatus()
   if (autoRefreshLogs.value) void loadLogs()
   void loadActivity()
   void loadErrors()
@@ -217,6 +247,40 @@ usePolling(() => {
 
 <template>
   <div class="space-y-4">
+    <!-- 上游代理与来源 -->
+    <div class="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+        <Globe class="w-4 h-4 text-brand-600" />
+        <span class="font-semibold text-slate-800">上游代理</span>
+        <code class="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-800 break-all">
+          {{ proxyStatus?.url || '直连 / TUN' }}
+        </code>
+        <span class="text-slate-400">·</span>
+        <span>来源：{{ proxyStatus?.source_label || '读取中…' }}</span>
+        <span
+          v-if="proxyStatus?.runtime_direct"
+          class="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700"
+        >
+          强制直连中
+        </span>
+        <span
+          v-else-if="proxyStatus?.env_direct"
+          class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+        >
+          环境变量直连
+        </span>
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        :loading="proxySaving"
+        title="仅本次运行生效；重启后恢复环境变量/系统代理自动检测"
+        @click="toggleDirectProxy"
+      >
+        {{ proxyStatus?.runtime_direct ? '恢复自动检测' : '强制直连' }}
+      </Button>
+    </div>
+
     <!-- 顶部切换栏 -->
     <div class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
       <div class="flex flex-wrap items-center gap-1.5">

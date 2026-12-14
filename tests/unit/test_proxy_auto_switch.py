@@ -41,23 +41,27 @@ def test_tun_to_system_proxy_and_back_without_idle_scanning(monkeypatch):
         nonlocal probe_calls
         probe_calls += 1
 
-    monkeypatch.setattr(cfg, "_read_windows_system_proxy_signature", lambda: win_state["sig"])
+    monkeypatch.setattr(
+        cfg, "_read_windows_system_proxy_signature", lambda: win_state["sig"]
+    )
     monkeypatch.setattr(cfg, "_probe_common_local_proxy_ports", _fake_probe)
-    monkeypatch.setattr(cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True)
+    monkeypatch.setattr(
+        cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True
+    )
 
-    # 1. 首次启动处于 TUN 模式（系统代理关闭，无本地端口）
+    # 1. 首次启动处于 TUN 模式（系统代理关闭，无本地端口）：不盲扫本地端口
     assert cfg.get_current_proxy_url() is None
-    assert probe_calls == 1
+    assert probe_calls == 0
 
     # 2. 稳态重复读取：绝不再触发端口扫描
     for _ in range(10):
         assert cfg.get_current_proxy_url() is None
-    assert probe_calls == 1
+    assert probe_calls == 0
 
     # 3. 中途从 TUN 切到系统代理（任意自定义端口 51837）
     win_state["sig"] = (1, "127.0.0.1:51837", "")
     assert cfg.get_current_proxy_url() == "http://127.0.0.1:51837"
-    assert probe_calls == 1  # 注册表端口可达，不需要扫描常见端口
+    assert probe_calls == 0  # 注册表端口可达，不需要扫描常见端口
 
     # 4. 代理软件更换端口（51837 -> 10809）
     win_state["sig"] = (1, "127.0.0.1:10809", "")
@@ -66,7 +70,7 @@ def test_tun_to_system_proxy_and_back_without_idle_scanning(monkeypatch):
     # 5. 从系统代理切回 TUN（ProxyEnable=0）：直接切回直连，不强行扫描
     win_state["sig"] = (0, "127.0.0.1:10809", "")
     assert cfg.get_current_proxy_url() is None
-    assert probe_calls == 1
+    assert probe_calls == 0
 
 
 @pytest.mark.asyncio
@@ -76,11 +80,15 @@ async def test_waa_unexpected_eof_triggers_port_detection_and_retries(monkeypatc
     win_state = {"sig": (0, "", "")}
     live_port = {"url": None}
 
-    monkeypatch.setattr(cfg, "_read_windows_system_proxy_signature", lambda: win_state["sig"])
+    monkeypatch.setattr(
+        cfg, "_read_windows_system_proxy_signature", lambda: win_state["sig"]
+    )
     monkeypatch.setattr(
         cfg,
         "_probe_common_local_proxy_ports",
-        lambda *, exclude=None: live_port["url"] if live_port["url"] != exclude else None,
+        lambda *, exclude=None: (
+            live_port["url"] if live_port["url"] != exclude else None
+        ),
     )
     monkeypatch.setattr(
         cfg,
@@ -134,7 +142,9 @@ def test_gateway_session_transport_tracks_dynamic_proxy(monkeypatch):
         "_read_windows_system_proxy_signature",
         lambda: (1, "127.0.0.1:7890", ""),
     )
-    monkeypatch.setattr(cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True)
+    monkeypatch.setattr(
+        cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True
+    )
 
     session = GatewaySession()
     assert session._transport._explicit_proxy_url is None
@@ -165,7 +175,9 @@ async def test_transport_send_request_recovers_from_socks_http2_server_disconnec
         "_read_windows_system_proxy_signature",
         lambda: (1, "socks5://127.0.0.1:10808", ""),
     )
-    monkeypatch.setattr(cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True)
+    monkeypatch.setattr(
+        cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True
+    )
 
     transport = HTTPStreamTransport()
     seen_force_http1: list[bool] = []
@@ -258,7 +270,9 @@ async def test_waa_cold_start_deadline_exceeded_restarts_signer_and_retries_same
         "_read_windows_system_proxy_signature",
         lambda: (1, "127.0.0.1:7897", ""),
     )
-    monkeypatch.setattr(cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True)
+    monkeypatch.setattr(
+        cfg, "_is_local_proxy_reachable", lambda url, timeout=0.08: True
+    )
 
     seen_payloads: list[dict[str, object]] = []
 
@@ -290,5 +304,3 @@ async def test_waa_cold_start_deadline_exceeded_restarts_signer_and_retries_same
     assert seen_payloads[1]["proxy"] == "http://127.0.0.1:7897"
     assert seen_payloads[1].get("forceRecreate") is True
     assert fake_proc.stop.await_count == 1
-
-

@@ -1,9 +1,24 @@
+export interface ProxyStatus {
+  url: string | null
+  configured: boolean
+  source: string
+  source_label: string
+  runtime_direct: boolean
+  env_direct: boolean
+  forced_direct: boolean
+  system_proxy_enabled: boolean
+}
+
 export interface SystemConfig {
   port: number
   signer_mode?: string
   signer_ready?: boolean
   signer_running?: boolean
   proxy_configured: boolean
+  proxy_url?: string | null
+  proxy_source?: string
+  proxy_source_label?: string
+  proxy?: ProxyStatus
   auth_enabled: boolean
   yaml_content: string
   log_level?: string

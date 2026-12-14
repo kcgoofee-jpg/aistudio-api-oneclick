@@ -105,7 +105,12 @@ async function handleImportAllFromBrowser() {
       reason: 'accounts_view_import_all',
     })
     if (res.ok) {
-      toast.success(res.message || `一键导入完成：新增 ${res.imported_count ?? 0}，更新 ${res.updated_count ?? 0}`)
+      const message = res.message || `一键导入完成：新增 ${res.imported_count ?? 0}，更新 ${res.updated_count ?? 0}`
+      if (res.probe_failed || res.warnings?.length) {
+        toast.warning(message, 6000)
+      } else {
+        toast.success(message)
+      }
       await loadData()
     } else {
       toast.error(res.error || '一键导入失败，请确认扩展已连接且浏览器已登录 Google PG')

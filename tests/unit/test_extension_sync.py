@@ -9,6 +9,7 @@ from aistudio_api.application.account_rotator import AccountRotator
 from aistudio_api.application.account_service import AccountService
 from aistudio_api.infrastructure.account.account_store import AccountStore
 from aistudio_api.infrastructure.account.cookie_parser import (
+    AccountProbeError,
     load_cookies_from_auth_file,
 )
 from aistudio_api.infrastructure.browser import extension_bridge
@@ -29,7 +30,9 @@ def _make_runtime(tmp_path, monkeypatch):
     return store, service, rotator, rt
 
 
-def test_extension_sync_updates_only_existing_pool_accounts_by_anchor(tmp_path, monkeypatch):
+def test_extension_sync_updates_only_existing_pool_accounts_by_anchor(
+    tmp_path, monkeypatch
+):
     store, service, rotator, rt = _make_runtime(tmp_path, monkeypatch)
     acc = store.save_account(
         name="PG Account",
@@ -55,7 +58,11 @@ def test_extension_sync_updates_only_existing_pool_accounts_by_anchor(tmp_path, 
     ]
     res = asyncio.run(
         extension_bridge.sync_pool_cookies_only(
-            payload, runtime_state=rt, reason="test_anchor", version="2.0.0", browser_hint="edge"
+            payload,
+            runtime_state=rt,
+            reason="test_anchor",
+            version="2.0.0",
+            browser_hint="edge",
         )
     )
     assert res["ok"] is True
@@ -155,7 +162,9 @@ def test_extension_request_refresh_and_wait_roundtrip(tmp_path, monkeypatch):
         extension_bridge.mark_extension_seen(version="2.0.0", browser_hint="chrome")
 
         async def _ext_worker():
-            cmd = await extension_bridge.wait_for_command(timeout=2.0, version="2.0.0", browser_hint="chrome")
+            cmd = await extension_bridge.wait_for_command(
+                timeout=2.0, version="2.0.0", browser_hint="chrome"
+            )
             assert cmd["refresh_requested"] is True
             extension_bridge.report_from_extension(
                 request_id=cmd["request_id"],
@@ -166,7 +175,9 @@ def test_extension_request_refresh_and_wait_roundtrip(tmp_path, monkeypatch):
 
         worker = asyncio.create_task(_ext_worker())
         await asyncio.sleep(0.05)
-        res = await extension_bridge.request_refresh(force_tab=True, reason="unit", timeout=3.0)
+        res = await extension_bridge.request_refresh(
+            force_tab=True, reason="unit", timeout=3.0
+        )
         await worker
         assert res["ok"] is False
         assert res["needs_login"] is True
@@ -178,7 +189,9 @@ def test_extension_request_refresh_and_wait_roundtrip(tmp_path, monkeypatch):
 def test_launcher_prefs_roundtrip(tmp_path, monkeypatch):
     _make_runtime(tmp_path, monkeypatch)
     assert extension_bridge.load_launcher_prefs() == {}
-    saved = extension_bridge.save_launcher_prefs({"consent": "accepted", "browser": "chrome"})
+    saved = extension_bridge.save_launcher_prefs(
+        {"consent": "accepted", "browser": "chrome"}
+    )
     assert saved["consent"] == "accepted"
     assert saved["browser"] == "chrome"
     assert saved["extension_id"] == extension_bridge.EXTENSION_ID
@@ -203,8 +216,18 @@ def test_extension_import_all_imports_new_and_updates_existing(tmp_path, monkeyp
 
     async def _fake_probe_infinite(_cookies, **_kw):
         return [
-            {"auth_user": "0", "email": "u0@example.com", "tier": "Pro", "status_code": 200},
-            {"auth_user": "1", "email": "u1@example.com", "tier": "Free", "status_code": 200},
+            {
+                "auth_user": "0",
+                "email": "u0@example.com",
+                "tier": "Pro",
+                "status_code": 200,
+            },
+            {
+                "auth_user": "1",
+                "email": "u1@example.com",
+                "tier": "Free",
+                "status_code": 200,
+            },
         ]
 
     monkeypatch.setattr(
@@ -229,10 +252,210 @@ def test_extension_import_all_imports_new_and_updates_existing(tmp_path, monkeyp
     assert res["imported_count"] == 1
     all_accounts = service.list_accounts()
     assert len(all_accounts) == 2
-    assert load_cookies_from_auth_file(service.get_account_auth_path(existing.id))["SAPISID"] == "fresh-anchor"
+    assert (
+        load_cookies_from_auth_file(service.get_account_auth_path(existing.id))[
+            "SAPISID"
+        ]
+        == "fresh-anchor"
+    )
     added = next(a for a in all_accounts if a.id != existing.id)
     assert added.email == "u1@example.com"
     assert added.auth_user == "1"
+
+
+def test_extension_import_all_surfaces_probe_failure_and_proxy(tmp_path, monkeypatch):
+    _store, service, _rotator, rt = _make_runtime(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "aistudio_api.config.settings.proxy_url", "http://127.0.0.1:8889"
+    )
+
+    async def _fake_probe_failure(_cookies, **_kw):
+        raise AccountProbeError(
+            "账号探活失败（当前代理：http://127.0.0.1:8889）：ConnectError"
+        )
+
+    monkeypatch.setattr(
+        "aistudio_api.infrastructure.account.cookie_parser.probe_google_accounts_infinite",
+        _fake_probe_failure,
+    )
+    stores = [
+        [
+            {"name": "SAPISID", "value": "fresh-anchor", "domain": ".google.com"},
+            {"name": "SID", "value": "fresh-sid", "domain": ".google.com"},
+            {"name": "HSID", "value": "fresh-hsid", "domain": ".google.com"},
+        ]
+    ]
+
+    res = asyncio.run(
+        extension_bridge.import_all_from_extension(
+            stores, runtime_state=rt, name_prefix="Batch", group="default"
+        )
+    )
+    assert res["ok"] is True
+    assert res["probe_failed"] is True
+    assert res["proxy_url"] == "http://127.0.0.1:8889"
+    assert res["warnings"]
+    assert "8889" in res["warnings"][0]
+    assert "账号探活失败" in res["message"]
+    accounts = service.list_accounts()
+    assert len(accounts) == 1
+    assert accounts[0].email is None
+
+
+def test_open_account_in_bound_browser_targets_profile_and_u_index(
+    tmp_path, monkeypatch
+):
+    store, _service, _rotator, rt = _make_runtime(tmp_path, monkeypatch)
+    account = store.save_account(
+        name="Bound u2",
+        email="u2@example.com",
+        storage_state={
+            "cookies": [
+                {"name": "SAPISID", "value": "bound-sapisid"},
+                {"name": "SID", "value": "bound-sid"},
+            ]
+        },
+        auth_user="2",
+        cookie_id="cid_bound",
+    )
+    extension_bridge._record_instance_binding(
+        instance_id="inst_edge",
+        browser_hint="edge",
+        browser_label="Edge Work",
+        cookie_ids={"cid_bound"},
+        account_ids=[account.id],
+        anchor="",
+    )
+    profiles = [
+        {
+            "profile_key": "edge:Profile 1",
+            "browser": "edge",
+            "browser_name": "Microsoft Edge",
+            "profile_dir": "Profile 1",
+            "profile_name": "Profile 1",
+            "display_name": "Edge Work",
+            "gaia_email": "",
+            "extension_installed": True,
+            "extension_enabled": True,
+            "auto_launch": True,
+            "instance_ids": ["inst_edge"],
+        }
+    ]
+    monkeypatch.setattr(
+        extension_bridge, "discover_extension_profiles", lambda: profiles
+    )
+    calls: list[tuple[str, str | None, str | None]] = []
+
+    def _fake_open(
+        url: str,
+        *,
+        preferred_browser: str | None = None,
+        profile_dir: str | None = None,
+    ):
+        calls.append((url, preferred_browser, profile_dir))
+        return {
+            "ok": True,
+            "browser_exe": "msedge.exe",
+            "profile_dir": profile_dir,
+            "url": url,
+        }
+
+    monkeypatch.setattr(extension_bridge, "open_pg_in_real_browser", _fake_open)
+    res = extension_bridge.open_account_in_bound_browser(
+        account_id=account.id,
+        auth_user=account.auth_user,
+        runtime_state=rt,
+    )
+    assert res["ok"] is True
+    assert res["profile_key"] == "edge:Profile 1"
+    assert res["browser_label"] == "Edge Work"
+    assert res["auth_user"] == "2"
+    assert calls == [
+        (
+            "https://aistudio.google.com/u/2/prompts/new_chat",
+            "edge",
+            "Profile 1",
+        )
+    ]
+
+
+def test_open_account_in_bound_browser_rejects_missing_binding(tmp_path, monkeypatch):
+    store, _service, _rotator, rt = _make_runtime(tmp_path, monkeypatch)
+    account = store.save_account(
+        name="No Binding",
+        email="nobind@example.com",
+        storage_state={"cookies": [{"name": "SAPISID", "value": "nobind"}]},
+        auth_user="1",
+    )
+    monkeypatch.setattr(extension_bridge, "discover_extension_profiles", list)
+    monkeypatch.setattr(
+        extension_bridge,
+        "open_pg_in_real_browser",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("无绑定时不应落到默认浏览器")
+        ),
+    )
+    res = extension_bridge.open_account_in_bound_browser(
+        account_id=account.id,
+        auth_user=account.auth_user,
+        runtime_state=rt,
+    )
+    assert res["ok"] is False
+    assert "未找到该账号绑定的浏览器配置" in res["error"]
+
+
+def test_open_pg_does_not_fallback_when_bound_browser_executable_missing(monkeypatch):
+    monkeypatch.setattr(
+        extension_bridge, "find_real_browser_executable", lambda _name: None
+    )
+    res = extension_bridge.open_pg_in_real_browser(
+        "https://aistudio.google.com/u/2/prompts/new_chat",
+        preferred_browser="edge",
+        profile_dir="Profile 1",
+    )
+    assert res["ok"] is False
+    assert "未找到指定浏览器" in res["error"]
+
+
+def test_open_account_browser_route_returns_bound_browser_metadata(
+    tmp_path, monkeypatch
+):
+    from aistudio_api.api import routes_accounts
+
+    store, service, _rotator, rt = _make_runtime(tmp_path, monkeypatch)
+    account = store.save_account(
+        name="Route u3",
+        email="u3@example.com",
+        storage_state={"cookies": [{"name": "SAPISID", "value": "route"}]},
+        auth_user="3",
+    )
+    seen: dict[str, object] = {}
+
+    def _fake_open(**kwargs):
+        seen.update(kwargs)
+        return {
+            "ok": True,
+            "account_id": account.id,
+            "auth_user": "3",
+            "profile_key": "edge:Profile 2",
+            "browser_label": "Edge Work",
+            "url": "https://aistudio.google.com/u/3/prompts/new_chat",
+        }
+
+    monkeypatch.setattr(extension_bridge, "open_account_in_bound_browser", _fake_open)
+    res = asyncio.run(
+        routes_accounts.open_account_browser(
+            account.id,
+            account_service=service,
+            runtime_state=rt,
+        )
+    )
+    assert res["ok"] is True
+    assert res["browser_label"] == "Edge Work"
+    assert res["auth_user"] == "3"
+    assert seen["account_id"] == account.id
+    assert seen["auth_user"] == "3"
+    assert seen["runtime_state"] is rt
 
 
 def test_parse_raw_cookies_accepts_flat_dict():
@@ -302,14 +525,36 @@ def test_multi_instance_browser_binding_notify_and_skip_cooldown(tmp_path, monke
         return [{"auth_user": "0", "email": "multi@example.com", "tier": "Free"}]
 
     monkeypatch.setattr(cookie_parser, "probe_account_emails_map", _fake_probe_emails)
-    monkeypatch.setattr(cookie_parser, "probe_google_accounts_infinite", _fake_probe_infinite)
+    monkeypatch.setattr(
+        cookie_parser, "probe_google_accounts_infinite", _fake_probe_infinite
+    )
 
     cookies = [
         {"name": "SAPISID", "value": "sap_1", "domain": ".google.com", "path": "/"},
-        {"name": "__Secure-1PSID", "value": "psid_1", "domain": ".google.com", "path": "/"},
-        {"name": "__Secure-3PSID", "value": "psid3_1", "domain": ".google.com", "path": "/"},
-        {"name": "__Secure-1PAPISID", "value": "papi_1", "domain": ".google.com", "path": "/"},
-        {"name": "__Secure-3PAPISID", "value": "papi3_1", "domain": ".google.com", "path": "/"},
+        {
+            "name": "__Secure-1PSID",
+            "value": "psid_1",
+            "domain": ".google.com",
+            "path": "/",
+        },
+        {
+            "name": "__Secure-3PSID",
+            "value": "psid3_1",
+            "domain": ".google.com",
+            "path": "/",
+        },
+        {
+            "name": "__Secure-1PAPISID",
+            "value": "papi_1",
+            "domain": ".google.com",
+            "path": "/",
+        },
+        {
+            "name": "__Secure-3PAPISID",
+            "value": "papi3_1",
+            "domain": ".google.com",
+            "path": "/",
+        },
         {"name": "SID", "value": "sid_1", "domain": ".google.com", "path": "/"},
         {"name": "HSID", "value": "hsid_1", "domain": ".google.com", "path": "/"},
         {"name": "SSID", "value": "ssid_1", "domain": ".google.com", "path": "/"},
@@ -365,7 +610,9 @@ def test_multi_instance_browser_binding_notify_and_skip_cooldown(tmp_path, monke
     assert overview["connected_count"] == 2
     assert len(overview["cookie_id_to_browser"]) == 1
     assert next(iter(overview["cookie_id_to_browser"].values())) == "Edge 个人1"
-    edge_inst = next(i for i in overview["instances"] if i["instance_id"] == "br_edge_1")
+    edge_inst = next(
+        i for i in overview["instances"] if i["instance_id"] == "br_edge_1"
+    )
     assert edge_inst["browser_label"] == "Edge 个人1"
     assert len(edge_inst["accounts"]) == 1
 
@@ -426,12 +673,20 @@ def test_same_browser_two_profiles_match_exact_instance_ids(tmp_path, monkeypatc
     _, _, _, rt = _make_runtime(tmp_path, monkeypatch)
 
     fake_root = tmp_path / "EdgeUserData"
-    for prof_dir, iid in [("Default", "br_aaaa1111bbbb"), ("Profile 1", "br_cccc2222dddd")]:
+    for prof_dir, iid in [
+        ("Default", "br_aaaa1111bbbb"),
+        ("Profile 1", "br_cccc2222dddd"),
+    ]:
         p = fake_root / prof_dir
-        (p / "Local Extension Settings" / extension_bridge.EXTENSION_ID).mkdir(parents=True)
-        (p / "Local Extension Settings" / extension_bridge.EXTENSION_ID / "000003.log").write_bytes(
-            f'{{"instanceId":"{iid}"}}'.encode()
+        (p / "Local Extension Settings" / extension_bridge.EXTENSION_ID).mkdir(
+            parents=True
         )
+        (
+            p
+            / "Local Extension Settings"
+            / extension_bridge.EXTENSION_ID
+            / "000003.log"
+        ).write_bytes(f'{{"instanceId":"{iid}"}}'.encode())
         (p / "Secure Preferences").write_text(
             f'{{"extensions":{{"settings":{{"{extension_bridge.EXTENSION_ID}":{{"location":4}}}}}}}}',
             encoding="utf-8",
@@ -466,5 +721,3 @@ def test_same_browser_two_profiles_match_exact_instance_ids(tmp_path, monkeypatc
     assert by_dir["Default"]["instance_id"] == "br_aaaa1111bbbb"
     assert by_dir["Profile 1"]["connected"] is True
     assert by_dir["Profile 1"]["instance_id"] == "br_cccc2222dddd"
-
-

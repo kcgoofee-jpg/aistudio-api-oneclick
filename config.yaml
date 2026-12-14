@@ -29,6 +29,12 @@ rotator:
     retry_backoff_seconds: 0.8
     rotate_after: 2
     avoid_seconds: 20
+  experimental_routing:
+    enabled: false
+    prefer_free_for_unassigned: true
+    same_tier_failover: true
+    independent_model_quotas: true
+    account_models: {}
 model_aliases:
   enabled: true
   fallback: gemini-flash-latest
@@ -45,11 +51,8 @@ model_aliases:
     claude-sonnet-4: gemini-4-argon
 cookie_keepalive:
   enabled: true
-  interval_minutes: 60
+  interval_minutes: 5
   refresh_on_expired: true
-  browser_mode: off
-  browser_interval_minutes: 60
-  extension_interval_minutes: 30
 enhancements:
   anti_truncation:
     enabled: true
@@ -67,11 +70,25 @@ enhancements:
     include_base: false
     max_entries: 0
   model_catalog:
-    disabled_categories: []
+    disabled_categories:
+    - audio_video
+    - live_realtime
+    - research_agent
+    - tts
     disabled_models: []
     disabled_variants: {}
     enabled_thinking_variants: {}
-    image_defaults: {}
+    image_defaults:
+      gemini-3-pro-image:
+        aspect_ratio: '1:1'
+      gemini-3.1-flash-lite-image:
+        aspect_ratio: '9:16'
+        image_size: 1K
+      gemini-2.5-flash-image:
+        aspect_ratio: '16:9'
+      gemini-3.1-flash-image:
+        aspect_ratio: '9:16'
+        image_size: 1K
     enabled_image_variants: {}
 paid_model_rules:
   ultra_required:

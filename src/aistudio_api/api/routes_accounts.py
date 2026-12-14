@@ -435,13 +435,47 @@ _REAL_LOGIN_TASKS: dict[str, dict[str, object]] = {}
 _REAL_LOGIN_WATCHERS: set[object] = set()
 
 
+@router.post("/{account_id}/open-browser")
+async def open_account_browser(
+    account_id: str = FastApiPath(..., pattern=r"^[a-zA-Z0-9_\-\.@]+$"),
+    account_service: AccountService = Depends(get_account_service),
+    runtime_state: RuntimeState = Depends(get_runtime_state),
+) -> dict[str, object]:
+    """在账号绑定的浏览器配置中打开它自己的 u/索引页面。"""
+    from aistudio_api.infrastructure.browser import extension_bridge
+
+    account = account_service.get_account(account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="账号不存在")
+
+    opened = extension_bridge.open_account_in_bound_browser(
+        account_id=account.id,
+        auth_user=account.auth_user,
+        runtime_state=runtime_state,
+    )
+    if not opened.get("ok"):
+        raise HTTPException(
+            status_code=400,
+            detail=str(opened.get("error") or "打开账号所属浏览器失败"),
+        )
+    log.info(
+        "按账号绑定打开浏览器: account=%s, u/%s, browser=%s, profile=%s",
+        account.id,
+        account.auth_user,
+        opened.get("browser_label") or opened.get("browser_exe"),
+        opened.get("profile_key") or opened.get("profile_dir"),
+    )
+    return opened
+
+
 @router.post("/{account_id}/browser-login")
 async def browser_login(
     account_id: str = FastApiPath(..., pattern=r"^[a-zA-Z0-9_\-\.@]+$"),
     wait_seconds: float = 240.0,
     account_service: AccountService = Depends(get_account_service),
+    runtime_state: RuntimeState = Depends(get_runtime_state),
 ) -> dict[str, object]:
-    """用用户自己的真实浏览器打开 Google PG，登录后由扩展无感知回传 Cookie。"""
+    """在所属浏览器打开该账号 PG 页面，登录后由扩展无感知回传 Cookie。"""
     import asyncio
     import time
 
@@ -453,17 +487,36 @@ async def browser_login(
 
     prefs = extension_bridge.load_launcher_prefs()
     if prefs.get("consent") == "declined" and not extension_bridge.is_connected():
-        opened = extension_bridge.open_pg_in_real_browser()
+        opened = extension_bridge.open_account_in_bound_browser(
+            account_id=account.id,
+            auth_user=account.auth_user,
+            runtime_state=runtime_state,
+        )
+        if not opened.get("ok"):
+            return {
+                "started": False,
+                "manual_only": True,
+                "opened_browser": opened,
+                "error": str(opened.get("error") or "打开账号所属浏览器失败"),
+            }
         return {
             "started": False,
             "manual_only": True,
             "opened_browser": opened,
-            "error": "当前未安装浏览器扩展：已为您打开 Google PG，请登录后用 Cookie-Editor 导出 JSON 手动导入",
+            "error": "当前未安装浏览器扩展：已在账号所属浏览器打开对应 PG 页面，请登录后用 Cookie-Editor 导出 JSON 手动导入",
         }
 
-    opened = extension_bridge.open_pg_in_real_browser()
+    opened = extension_bridge.open_account_in_bound_browser(
+        account_id=account.id,
+        auth_user=account.auth_user,
+        runtime_state=runtime_state,
+    )
     if not opened.get("ok"):
-        return {"started": False, "error": str(opened.get("error") or "无法打开本机浏览器")}
+        return {
+            "started": False,
+            "error": str(opened.get("error") or "打开账号所属浏览器失败"),
+            "opened_browser": opened,
+        }
 
     started_at = time.time()
     baseline_sync = extension_bridge.get_status().get("last_sync_at") or 0.0
@@ -882,12 +935,16 @@ async def probe_and_import(
 ) -> ProbeAndImportResponse:
     """探测 Cookie 中的多个已登录账号并批量导入。"""
     from aistudio_api.infrastructure.account.cookie_parser import (
+        AccountProbeError,
         parse_cookie_string,
         probe_google_accounts_infinite,
     )
 
     had_active_account = account_service.get_active_account() is not None
-    probed = await probe_google_accounts_infinite(req.cookies)
+    try:
+        probed = await probe_google_accounts_infinite(req.cookies)
+    except AccountProbeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not probed:
         raise HTTPException(status_code=400, detail="未探测到有效已登录 Google 账号")
 

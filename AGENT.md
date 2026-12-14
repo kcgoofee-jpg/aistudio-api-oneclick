@@ -169,6 +169,8 @@ bash start.sh
 > 4. **403 阶梯自愈与代际隔离**：遇到 `The caller does not have permission` (403) 时，由 `Auth403RetryManager` 执行 5 级重试（第 1~2 次原地重放，第 3~4 次尝试 `RotateCookies` 轮换并 `forceRecreate` 冷重建 Worker 后重签，第 5 次切号故障转移），同时累加 `auth_errors`（调度惩罚权重 +200）。所有异步重试、轮换与写回操作均校验 `cookie_id` 代际（过期请求抛出 `StaleSessionError`），防止旧结果覆盖新导入凭据。
 > 5. **Cookie 过滤与轮换**：导入 Cookie 时通过 `DISCARDABLE_IMPORT_COOKIE_NAMES` 过滤遥测/设备绑定项（`OSID`、`__Secure-OSID`、`_ga`、`_gid`、`NID`、`AEC` 等）与非白名单 `__Host-*` 项；保留 `SIDCC`、`__Secure-1PSIDCC`、`__Secure-3PSIDCC`、`__Secure-1PSIDTS`、`__Secure-3PSIDTS` 等滚动会话凭据并每 7 分钟通过 `RotateCookies` 续期同步至同源兄弟账号；向上游发请求时通过 `MINIMAL_COOKIE_WHITELIST` 仅携带核心认证项。
 > 6. **接口路由与缓存控制**：账号管理 REST 接口位于 `/api/accounts`（兼容 `/accounts`），SPA 与 API 响应下发 `Vary: Accept` 与 `Cache-Control: no-store`。
+> 7. **账号浏览器归属验证**：`/accounts/{id}/open-browser` 与 `/accounts/{id}/browser-login` 必须先通过 `extension_bridge.find_account_browser_profile()` 解析账号或其 Cookie 组绑定的浏览器配置，再在目标配置中打开 `/u/{auth_user}/prompts/new_chat`。找不到绑定或指定浏览器可执行文件时必须返回明确错误，禁止回退到系统默认浏览器或固定 `u/0`。
+> 8. **代理探测与运行时强直连**：系统代理明确关闭时启动阶段不盲扫本地端口；网络故障自愈阶段扫描端口必须通过 HTTP `CONNECT` 握手验证，排除普通 Web/Node.js 服务撞埠。`/config`、`/config/proxy` 与设置/诊断 UI 展示生效代理及来源，运行时 `direct/auto` 切换需同步作用于连接池和 `waa-signer`。
 
 ## 5. 代码结构索引
 

@@ -81,7 +81,9 @@ def save_launcher_prefs(prefs: dict[str, Any]) -> dict[str, Any]:
     current = load_launcher_prefs()
     merged = {**current, **prefs, "extension_id": EXTENSION_ID}
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(
+        json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     tmp.replace(path)
     return merged
 
@@ -101,7 +103,9 @@ def _save_instance_records(records: dict[str, dict[str, Any]]) -> None:
     path = _instances_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(
+        json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     tmp.replace(path)
 
 
@@ -360,7 +364,8 @@ def report_from_extension(
         "via": "extension",
         "needs_login": not logged_in,
         "logged_in": logged_in,
-        "error": message or ("当前浏览器未登录 Google AI Studio" if not logged_in else None),
+        "error": message
+        or ("当前浏览器未登录 Google AI Studio" if not logged_in else None),
         "updated_count": 0,
     }
     _state["last_sync_at"] = time.time()
@@ -455,7 +460,10 @@ async def sync_pool_cookies_only(
     if anchor:
         for acc in existing_accounts:
             apath = service.get_account_auth_path(acc.id)
-            if apath is not None and compute_session_anchor(load_cookies_from_auth_file(apath)) == anchor:
+            if (
+                apath is not None
+                and compute_session_anchor(load_cookies_from_auth_file(apath)) == anchor
+            ):
                 matched_accounts.append(acc)
 
     # 第二优先级（纯本地 0 网络请求）：当用户在同一浏览器配置文件里重新登录导致 SAPISID 变更时，
@@ -469,31 +477,29 @@ async def sync_pool_cookies_only(
             bound_aids = {str(x) for x in (rec.get("account_ids") or []) if x}
             bound_cids = {str(x) for x in (rec.get("cookie_ids") or []) if x}
             for acc in existing_accounts:
-                if acc.id in bound_aids or (acc.cookie_id and acc.cookie_id in bound_cids):
+                if acc.id in bound_aids or (
+                    acc.cookie_id and acc.cookie_id in bound_cids
+                ):
                     matched_accounts.append(acc)
 
     # 第三优先级（严格限流与触发隔离）：
     # 所有被动/自动同步（cookie-changed / pg-tab-loaded / alarm / startup / keepalive 等）
     # 严禁调用 Python httpx 探测 ogs.google.com，彻底消除跨 TLS/UA 探测触发 Google 设备风控登出。
     reason_lower = (reason or "").strip().lower()
-    is_passive_reason = (
-        reason_lower
-        in {
-            "cookie-changed",
-            "pg-tab-loaded",
-            "alarm",
-            "browser-startup",
-            "installed",
-            "startup",
-            "silent_keepalive",
-            "batch_keepalive",
-            "batch_startup",
-            "powershell_startup",
-            "gateway-command",
-            "extension",
-        }
-        or reason_lower.startswith(("keepalive", "batch_keepalive"))
-    )
+    is_passive_reason = reason_lower in {
+        "cookie-changed",
+        "pg-tab-loaded",
+        "alarm",
+        "browser-startup",
+        "installed",
+        "startup",
+        "silent_keepalive",
+        "batch_keepalive",
+        "batch_startup",
+        "powershell_startup",
+        "gateway-command",
+        "extension",
+    } or reason_lower.startswith(("keepalive", "batch_keepalive"))
     if (
         not matched_accounts
         and not is_passive_reason
@@ -556,7 +562,11 @@ async def sync_pool_cookies_only(
                 all_synced_ids.append(cid)
 
     client = runtime_state.client
-    if client is not None and client.session is not None and client.session.active_context is not None:
+    if (
+        client is not None
+        and client.session is not None
+        and client.session.active_context is not None
+    ):
         active_file = str(client.session.active_context.auth_file or "")
         if any(aid in active_file for aid in all_synced_ids):
             client.session.active_context.cookies.update(cookie_dict)
@@ -565,7 +575,9 @@ async def sync_pool_cookies_only(
     if runtime_state.rotator is not None:
         for aid in all_synced_ids:
             st = runtime_state.rotator.get_account_stats(aid)
-            if st is not None and (st.session_expired or st.get_cooldown_remaining() > 0):
+            if st is not None and (
+                st.session_expired or st.get_cooldown_remaining() > 0
+            ):
                 runtime_state.rotator.clear_cooldown(aid)
 
     for aid in all_synced_ids:
@@ -651,10 +663,19 @@ async def import_all_from_extension(
     )
     service = runtime_state.account_service
     if service is None:
-        return {"ok": False, "error": "账号服务未初始化", "imported_count": 0, "updated_count": 0}
+        return {
+            "ok": False,
+            "error": "账号服务未初始化",
+            "imported_count": 0,
+            "updated_count": 0,
+        }
 
     raw_stores: list[object]
-    if isinstance(stores_payload, list) and stores_payload and isinstance(stores_payload[0], list):
+    if (
+        isinstance(stores_payload, list)
+        and stores_payload
+        and isinstance(stores_payload[0], list)
+    ):
         raw_stores = list(stores_payload)
     else:
         raw_stores = [stores_payload]
@@ -668,7 +689,14 @@ async def import_all_from_extension(
     imported_ids: set[str] = set()
     seen_anchors: set[str] = set()
     used_cookie_ids: set[str] = set()
-    last_anchor = ""
+    probe_warnings: list[str] = []
+    probe_errors: list[str] = []
+    last_anchor: str = ""
+
+    from aistudio_api.config import settings
+
+    proxy_url = settings.proxy_url
+    proxy_label = proxy_url or "直连/TUN"
 
     for store_idx, block in enumerate(raw_stores, start=1):
         storage_state = parse_cookie_string(block)
@@ -689,10 +717,33 @@ async def import_all_from_extension(
             seen_anchors.add(anchor)
             last_anchor = anchor
 
+        probe_error: str | None = None
         try:
-            probed = await probe_google_accounts_infinite(cookie_dict, max_fails_in_a_row=3)
-        except Exception:
+            probed = await probe_google_accounts_infinite(
+                cookie_dict, max_fails_in_a_row=3
+            )
+        except Exception as exc:
             probed = []
+            probe_error = f"{type(exc).__name__}: {exc}"
+            probe_errors.append(probe_error)
+            logger.warning(
+                "扩展一键导入账号探活失败（proxy=%s，store=%d）：%s",
+                proxy_label,
+                store_idx,
+                probe_error,
+            )
+        if not probed:
+            if probe_error:
+                warning = f"账号探活失败，当前代理：{proxy_label}。请检查代理设置后重试"
+            else:
+                warning = f"未探活到已登录子账号，当前代理：{proxy_label}。请检查 Cookie 或代理设置"
+            if warning not in probe_warnings:
+                probe_warnings.append(warning)
+            logger.warning(
+                "扩展一键导入未取得有效探活结果，继续降级保存（proxy=%s，store=%d）",
+                proxy_label,
+                store_idx,
+            )
 
         existing_accounts = service.list_accounts()
         anchor_map: dict[str, list[Any]] = {}
@@ -709,7 +760,9 @@ async def import_all_from_extension(
         # 若该会话已属于某个已有凭据组（同 anchor 或同邮箱组），复用原 cookie_id，避免拆碎凭据组
         existing_cid = None
         if anchor and anchor in anchor_map:
-            existing_cid = next((a.cookie_id for a in anchor_map[anchor] if a.cookie_id), None)
+            existing_cid = next(
+                (a.cookie_id for a in anchor_map[anchor] if a.cookie_id), None
+            )
         cid = existing_cid or f"cookie_{secrets.token_hex(4)}"
         used_cookie_ids.add(cid)
 
@@ -724,7 +777,11 @@ async def import_all_from_extension(
                     matched = email_map[(email, u_idx)]
                 elif anchor and anchor in anchor_map:
                     matched = next(
-                        (a for a in anchor_map[anchor] if str(a.auth_user or "0") == u_idx),
+                        (
+                            a
+                            for a in anchor_map[anchor]
+                            if str(a.auth_user or "0") == u_idx
+                        ),
                         None,
                     )
 
@@ -738,16 +795,29 @@ async def import_all_from_extension(
                     )
                     if email and not matched.email:
                         service.update_account_email(matched.id, email)
-                    if tier and (not matched.tier or matched.tier == "Free") and tier != "Free":
+                    if (
+                        tier
+                        and (not matched.tier or matched.tier == "Free")
+                        and tier != "Free"
+                    ):
                         service.update_account_tier(matched.id, tier)
                     if runtime_state.rotator is not None:
                         runtime_state.rotator.clear_cooldown(matched.id)
                     cookie_keepalive.record_account(
-                        matched.id, ok=True, changed=True, status=200, note="一键导入同步"
+                        matched.id,
+                        ok=True,
+                        changed=True,
+                        status=200,
+                        note="一键导入同步",
                     )
                     updated_ids.add(matched.id)
                     imported_rows.append(
-                        {"id": matched.id, "name": matched.name, "email": matched.email, "verdict": "updated"}
+                        {
+                            "id": matched.id,
+                            "name": matched.name,
+                            "email": matched.email,
+                            "verdict": "updated",
+                        }
                     )
                 else:
                     acc_name = f"{prefix} (u/{u_idx})" if len(probed) > 1 else prefix
@@ -768,7 +838,12 @@ async def import_all_from_extension(
                     )
                     imported_ids.add(meta.id)
                     imported_rows.append(
-                        {"id": meta.id, "name": meta.name, "email": meta.email, "verdict": "imported"}
+                        {
+                            "id": meta.id,
+                            "name": meta.name,
+                            "email": meta.email,
+                            "verdict": "imported",
+                        }
                     )
         else:
             if anchor and anchor in anchor_map:
@@ -788,7 +863,12 @@ async def import_all_from_extension(
                         aid, ok=True, changed=True, status=200, note="一键导入同步"
                     )
                 imported_rows.append(
-                    {"id": target_acc.id, "name": target_acc.name, "email": target_acc.email, "verdict": "updated"}
+                    {
+                        "id": target_acc.id,
+                        "name": target_acc.name,
+                        "email": target_acc.email,
+                        "verdict": "updated",
+                    }
                 )
             else:
                 meta = service.save_account_from_cookies(
@@ -805,7 +885,12 @@ async def import_all_from_extension(
                     runtime_state.rotator.clear_cooldown(meta.id)
                 imported_ids.add(meta.id)
                 imported_rows.append(
-                    {"id": meta.id, "name": meta.name, "email": None, "verdict": "imported"}
+                    {
+                        "id": meta.id,
+                        "name": meta.name,
+                        "email": None,
+                        "verdict": "imported",
+                    }
                 )
 
     client = runtime_state.client
@@ -840,6 +925,19 @@ async def import_all_from_extension(
         anchor=last_anchor,
     )
 
+    base_message = (
+        f"{browser_label or browser_hint or '浏览器'} 一键导入完成："
+        f"新增 {len(imported_ids)} 个账号，更新 {len(updated_ids)} 个已有账号"
+    )
+    if probe_warnings:
+        extra = (
+            f"（另有 {len(probe_warnings) - 1} 条同类警告）"
+            if len(probe_warnings) > 1
+            else ""
+        )
+        message = f"{base_message}；注意：{probe_warnings[0]}{extra}"
+    else:
+        message = base_message
     res = {
         "ok": True,
         "via": "extension",
@@ -848,16 +946,21 @@ async def import_all_from_extension(
         "updated_count": len(updated_ids),
         "total_count": len(imported_ids) + len(updated_ids),
         "accounts": imported_rows,
-        "message": f"{browser_label or browser_hint or '浏览器'} 一键导入完成：新增 {len(imported_ids)} 个账号，更新 {len(updated_ids)} 个已有账号",
+        "message": message,
+        "probe_failed": bool(probe_errors),
+        "probe_errors": probe_errors,
+        "proxy_url": proxy_url,
+        "warnings": probe_warnings,
     }
     _state["last_sync_at"] = time.time()
     _state["last_sync_result"] = res
     logger.info(
-        "扩展一键导入全部 Cookie 完成(%s / %s): 新增=%d, 更新=%d",
+        "扩展一键导入全部 Cookie 完成(%s / %s): 新增=%d, 更新=%d, 探活警告=%d",
         browser_label or browser_hint or "browser",
         reason,
         len(imported_ids),
         len(updated_ids),
+        len(probe_warnings),
     )
     _resolve_pending(request_id, res)
     return res
@@ -976,19 +1079,49 @@ async def request_refresh(
         total_imp = sum(int(r.get("imported_count") or 0) for r in ok_results)
         total_upd = sum(int(r.get("updated_count") or 0) for r in ok_results)
         all_rows = []
+        warnings: list[str] = []
+        probe_errors: list[str] = []
+        probe_failed = False
+        proxy_url: str | None = None
         for r in ok_results:
             all_rows.extend(r.get("accounts") or [])
+            probe_failed = probe_failed or bool(r.get("probe_failed"))
+            if isinstance(r.get("proxy_url"), str):
+                proxy_url = r["proxy_url"]
+            for error in r.get("probe_errors") or []:
+                if isinstance(error, str) and error not in probe_errors:
+                    probe_errors.append(error)
+            for warning in r.get("warnings") or []:
+                if isinstance(warning, str) and warning not in warnings:
+                    warnings.append(warning)
+        base_message = (
+            f"已完成 {len(ok_results)} 个浏览器的全量导入："
+            f"新增 {total_imp} 个，更新 {total_upd} 个"
+        )
+        if warnings:
+            extra = (
+                f"（另有 {len(warnings) - 1} 条同类警告）" if len(warnings) > 1 else ""
+            )
+            message = f"{base_message}；注意：{warnings[0]}{extra}"
+        else:
+            message = base_message
         return {
             "ok": True,
             "via": "extension",
             "imported_count": total_imp,
             "updated_count": total_upd,
             "accounts": all_rows,
-            "message": f"已完成 {len(ok_results)} 个浏览器的全量导入：新增 {total_imp} 个，更新 {total_upd} 个",
+            "message": message,
+            "probe_failed": probe_failed,
+            "probe_errors": probe_errors,
+            "proxy_url": proxy_url,
+            "warnings": warnings,
         }
 
     total_upd = sum(int(r.get("updated_count") or 0) for r in ok_results)
-    total_chg = sum(int(r.get("changed_count") or r.get("changed") or 0) for r in ok_results)
+    total_chg = sum(
+        int(r.get("changed_count") or r.get("changed") or 0) for r in ok_results
+    )
     matched_all = []
     for r in ok_results:
         matched_all.extend(r.get("matched_accounts") or [])
@@ -1050,7 +1183,12 @@ def _firefox_app_roots() -> list[Path]:
         for cand in (
             Path.home() / ".mozilla" / "firefox",
             Path.home() / "snap" / "firefox" / "common" / ".mozilla" / "firefox",
-            Path.home() / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox",
+            Path.home()
+            / ".var"
+            / "app"
+            / "org.mozilla.firefox"
+            / ".mozilla"
+            / "firefox",
         ):
             if cand not in candidates:
                 candidates.append(cand)
@@ -1076,7 +1214,9 @@ def _iter_firefox_profiles() -> list[tuple[str, Path]]:
                     is_rel = (
                         parser.get(section, "IsRelative", fallback="1") or "1"
                     ).strip()
-                    prof_path = (ff_root / raw_path) if is_rel == "1" else Path(raw_path)
+                    prof_path = (
+                        (ff_root / raw_path) if is_rel == "1" else Path(raw_path)
+                    )
                     if not prof_path.is_dir():
                         continue
                     prof_name = (
@@ -1118,17 +1258,21 @@ def _read_firefox_profile_instance_ids(profile_path: Path) -> list[str]:
                 text,
             )
             if m:
-                unescaped = m.group(1).replace(r'\"', '"').replace(r"\\", "\\")
+                unescaped = m.group(1).replace(r"\"", '"').replace(r"\\", "\\")
                 uuid_map = json.loads(unescaped)
                 if isinstance(uuid_map, dict) and FIREFOX_EXTENSION_ID in uuid_map:
                     ext_uuid = str(uuid_map[FIREFOX_EXTENSION_ID]).strip()
     if ext_uuid:
-        storage_dir = profile_path / "storage" / "default" / f"moz-extension+++{ext_uuid}"
+        storage_dir = (
+            profile_path / "storage" / "default" / f"moz-extension+++{ext_uuid}"
+        )
         if storage_dir.is_dir():
             candidates.extend(
                 p
                 for p in storage_dir.rglob("*")
-                if p.is_file() and p.suffix.lower() in (".sqlite", ".sqlite-wal", ".json", ".js", ".ldb", ".log")
+                if p.is_file()
+                and p.suffix.lower()
+                in (".sqlite", ".sqlite-wal", ".json", ".js", ".ldb", ".log")
             )
     for fp in candidates:
         try:
@@ -1202,7 +1346,8 @@ def find_real_browser_executable(preferred: str | None = None) -> str | None:
     elif sys.platform == "darwin":
         edge_candidates = [
             Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-            Path.home() / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            Path.home()
+            / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
         ]
         chrome_candidates = [
             Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
@@ -1218,12 +1363,21 @@ def find_real_browser_executable(preferred: str | None = None) -> str | None:
     else:
         edge_candidates = [
             p
-            for name in ("microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta")
+            for name in (
+                "microsoft-edge",
+                "microsoft-edge-stable",
+                "microsoft-edge-beta",
+            )
             if (p := shutil.which(name))
         ]
         chrome_candidates = [
             p
-            for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+            for name in (
+                "google-chrome",
+                "google-chrome-stable",
+                "chromium",
+                "chromium-browser",
+            )
             if (p := shutil.which(name))
         ]
         firefox_candidates = [
@@ -1282,7 +1436,11 @@ def discover_extension_profiles() -> list[dict[str, Any]]:
     """扫描本机 Edge / Chrome / Firefox 所有配置文件，识别已安装本扩展的浏览器配置文件。"""
     prefs = load_launcher_prefs()
     disabled = {str(x) for x in (prefs.get("disabled_profiles") or []) if x}
-    aliases = prefs.get("profile_aliases") if isinstance(prefs.get("profile_aliases"), dict) else {}
+    aliases = (
+        prefs.get("profile_aliases")
+        if isinstance(prefs.get("profile_aliases"), dict)
+        else {}
+    )
 
     found: list[dict[str, Any]] = []
     for b_type, b_name, root in _browser_roots():
@@ -1317,7 +1475,9 @@ def discover_extension_profiles() -> list[dict[str, Any]]:
                         if isinstance(cfg_entry, dict):
                             state_val = cfg_entry.get("state")
                             dis_reasons = cfg_entry.get("disable_reasons")
-                            ext_enabled = (state_val is None or state_val == 1) and not dis_reasons
+                            ext_enabled = (
+                                state_val is None or state_val == 1
+                            ) and not dis_reasons
                         break
                 except Exception:
                     continue
@@ -1332,7 +1492,9 @@ def discover_extension_profiles() -> list[dict[str, Any]]:
                 continue
 
             profile_key = f"{b_type}:{entry.name}"
-            meta = info_cache.get(entry.name, {}) if isinstance(info_cache, dict) else {}
+            meta = (
+                info_cache.get(entry.name, {}) if isinstance(info_cache, dict) else {}
+            )
             prof_name = str(meta.get("name") or entry.name)
             short_browser = "Edge" if b_type == "edge" else "Chrome"
             default_display = f"{short_browser} · {prof_name}"
@@ -1459,7 +1621,9 @@ def get_browsers_overview(runtime_state: RuntimeState | None = None) -> dict[str
         instances_view.append(
             {
                 "instance_id": iid,
-                "browser_hint": rec.get("browser_hint") or (mapped_prof or {}).get("browser") or "edge",
+                "browser_hint": rec.get("browser_hint")
+                or (mapped_prof or {}).get("browser")
+                or "edge",
                 "browser_label": label,
                 "connected": live is not None,
                 "extension_version": (live or {}).get("extension_version"),
@@ -1482,7 +1646,9 @@ def get_browsers_overview(runtime_state: RuntimeState | None = None) -> dict[str
         instances_view.append(
             {
                 "instance_id": iid,
-                "browser_hint": live.get("browser_hint") or (mapped_prof or {}).get("browser") or "edge",
+                "browser_hint": live.get("browser_hint")
+                or (mapped_prof or {}).get("browser")
+                or "edge",
                 "browser_label": label,
                 "connected": True,
                 "extension_version": live.get("extension_version"),
@@ -1522,7 +1688,10 @@ def get_browsers_overview(runtime_state: RuntimeState | None = None) -> dict[str
                     prof_accounts.append(acc)
         prof["connected"] = any(inst["connected"] for inst in matching_insts)
         prof["instance_id"] = (
-            next((inst["instance_id"] for inst in matching_insts if inst["connected"]), None)
+            next(
+                (inst["instance_id"] for inst in matching_insts if inst["connected"]),
+                None,
+            )
             or (matching_insts[0]["instance_id"] if matching_insts else None)
             or (prof["instance_ids"][-1] if prof.get("instance_ids") else None)
         )
@@ -1534,6 +1703,104 @@ def get_browsers_overview(runtime_state: RuntimeState | None = None) -> dict[str
         "instances": instances_view,
         "cookie_id_to_browser": cookie_id_to_browser,
         "connected_count": len(connected_map),
+    }
+
+
+def build_account_pg_url(
+    auth_user: str | None, *, page: str = "prompts/new_chat"
+) -> str:
+    """构造固定到指定登录索引的 AI Studio 页面 URL（例如 u/2）。"""
+    u_index = str(auth_user or "0").strip() or "0"
+    return f"https://aistudio.google.com/u/{u_index}/{page.lstrip('/')}"
+
+
+def find_account_browser_profile(
+    account_id: str,
+    runtime_state: RuntimeState | None = None,
+) -> dict[str, Any] | None:
+    """找出号池账号或其 Cookie 组所属的真实浏览器配置文件。"""
+    overview = get_browsers_overview(runtime_state)
+    profiles = [
+        prof for prof in (overview.get("profiles") or []) if isinstance(prof, dict)
+    ]
+    if not profiles:
+        return None
+
+    cookie_id: str | None = None
+    service = runtime_state.account_service if runtime_state else None
+    if service is not None:
+        account = service.get_account(account_id)
+        if account is not None:
+            cookie_id = str(getattr(account, "cookie_id", "") or "") or None
+
+    matched_iids: set[str] = set()
+    for iid, rec in _load_instance_records().items():
+        account_ids = {str(x) for x in (rec.get("account_ids") or []) if x}
+        cookie_ids = {str(x) for x in (rec.get("cookie_ids") or []) if x}
+        if account_id in account_ids or (cookie_id and cookie_id in cookie_ids):
+            matched_iids.add(str(iid))
+
+    candidates: list[tuple[int, int, dict[str, Any]]] = []
+    for prof in profiles:
+        profile_iids = {str(x) for x in (prof.get("instance_ids") or []) if x}
+        if prof.get("instance_id"):
+            profile_iids.add(str(prof["instance_id"]))
+        exact_instance = bool(profile_iids & matched_iids)
+        has_account = any(
+            str(acc.get("id")) == str(account_id)
+            for acc in (prof.get("accounts") or [])
+            if isinstance(acc, dict)
+        )
+        if not exact_instance and not has_account:
+            continue
+        candidates.append(
+            (
+                0 if exact_instance else 1,
+                0 if prof.get("connected") else 1,
+                prof,
+            )
+        )
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[0][2]
+
+
+def open_account_in_bound_browser(
+    *,
+    account_id: str,
+    auth_user: str | None,
+    runtime_state: RuntimeState | None = None,
+    page: str = "prompts/new_chat",
+) -> dict[str, Any]:
+    """在账号所属浏览器配置中打开该账号自己的 u/索引页面。"""
+    profile = find_account_browser_profile(account_id, runtime_state)
+    if profile is None:
+        return {
+            "ok": False,
+            "account_id": account_id,
+            "auth_user": str(auth_user or "0"),
+            "error": (
+                "未找到该账号绑定的浏览器配置，请先在 Cookies 页确认该账号所属浏览器"
+                "已安装同步扩展并完成一次同步"
+            ),
+        }
+
+    url = build_account_pg_url(auth_user, page=page)
+    opened = open_pg_in_real_browser(
+        url,
+        preferred_browser=str(profile.get("browser") or "") or None,
+        profile_dir=str(profile.get("profile_dir") or "") or None,
+    )
+    return {
+        **opened,
+        "ok": bool(opened.get("ok")),
+        "account_id": account_id,
+        "auth_user": str(auth_user or "0"),
+        "profile_key": profile.get("profile_key"),
+        "browser_label": profile.get("display_name"),
+        "profile_dir": profile.get("profile_dir"),
+        "url": url,
     }
 
 
@@ -1599,7 +1866,22 @@ def open_pg_in_real_browser(
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            return {"ok": True, "browser_exe": exe, "profile_dir": profile_dir, "url": url}
+            return {
+                "ok": True,
+                "browser_exe": exe,
+                "profile_dir": profile_dir,
+                "url": url,
+            }
+        if preferred_browser or profile_dir:
+            return {
+                "ok": False,
+                "error": (
+                    f"未找到指定浏览器（{preferred_browser or '未知浏览器'}）的可执行文件，"
+                    "已取消打开，避免落到系统默认浏览器的错误账号"
+                ),
+                "profile_dir": profile_dir,
+                "url": url,
+            }
         if hasattr(os, "startfile"):
             os.startfile(url)  # type: ignore[attr-defined]
             return {"ok": True, "browser_exe": "system-default", "url": url}
@@ -1617,7 +1899,10 @@ def open_pg_in_real_browser(
                 stderr=subprocess.DEVNULL,
             )
             return {"ok": True, "browser_exe": "xdg-open", "url": url}
-        return {"ok": False, "error": "当前系统未找到 Chrome / Edge / Firefox 可执行文件"}
+        return {
+            "ok": False,
+            "error": "当前系统未找到 Chrome / Edge / Firefox 可执行文件",
+        }
     except Exception as exc:
         return {"ok": False, "error": f"打开真实浏览器失败: {exc}"}
 
@@ -1649,7 +1934,9 @@ __all__ = [
     "EXTENSION_ID",
     "FIREFOX_EXTENSION_ID",
     "PG_URL",
+    "build_account_pg_url",
     "discover_extension_profiles",
+    "find_account_browser_profile",
     "find_real_browser_executable",
     "get_browsers_overview",
     "get_connected_instances",
@@ -1660,6 +1947,7 @@ __all__ = [
     "load_launcher_prefs",
     "mark_extension_seen",
     "notify_config_changed",
+    "open_account_in_bound_browser",
     "open_pg_in_real_browser",
     "report_from_extension",
     "request_refresh",

@@ -18,6 +18,11 @@ from aistudio_api.infrastructure.utils.logger import get_logger
 
 logger = get_logger("cookie_parser")
 
+
+class AccountProbeError(RuntimeError):
+    """账号探活因网络/代理异常失败（区别于全部返回 401 的登录态失效）。"""
+
+
 DEFAULT_API_KEY = "AIzaSyDdP816MREB3SkjZO04QXbjsigfcI0GWOs"
 DEFAULT_EXT_BIN = "CAASAUIwATgEQABQBFgDYgJKUHAAeAGQAQCYAQE="
 DEFAULT_ORIGIN = "https://aistudio.google.com"
@@ -297,7 +302,9 @@ def parse_raw_cookies(raw: object) -> dict[str, str]:
                         if k and v is not None:
                             parsed[str(k).strip()] = str(v).strip()
                     return parsed
-                elif obj and all(isinstance(k, str) and isinstance(v, str) for k, v in obj.items()):
+                elif obj and all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in obj.items()
+                ):
                     for k, v in obj.items():
                         if k.strip() and v.strip():
                             parsed[k.strip()] = v.strip()
@@ -725,7 +732,13 @@ async def warmup_aistudio_session(
         ) as new_client:
             return await _do(new_client)
     except Exception as exc:
-        return {"ok": False, "status": 0, "alive": True, "updated": [], "error": str(exc)}
+        return {
+            "ok": False,
+            "status": 0,
+            "alive": True,
+            "updated": [],
+            "error": str(exc),
+        }
 
 
 async def probe_aistudio_session(
@@ -868,8 +881,9 @@ async def probe_google_accounts_infinite(
 ) -> list[dict[str, object]]:
     """一路向下探测多账号登录索引（u/0, u/1, u/2...），直到探测失败为止。
 
-    Returns:
-        有效账号列表，例如 [{"auth_user": "0", "status_code": 200, "name": "Google Account (u/0)"}, ...]
+    Raises:
+        AccountProbeError: 发生网络/代理异常，或上游返回非预期 HTTP 状态。全部返回 401 的
+            正常会话失效仍返回空列表，避免把“Cookie 过期”误报成“代理故障”。
     """
     cookie_dict = (
         raw_or_dict
@@ -885,78 +899,120 @@ async def probe_google_accounts_infinite(
     from aistudio_api.config import settings
 
     valid_accounts: list[dict[str, object]] = []
+    proxy_url = settings.proxy_url
+    proxy_label = proxy_url or "直连/TUN"
+    last_rpc_error: str | None = None
+    last_unexpected_status: int | None = None
 
     auth_user_idx = 0
     consecutive_failures = 0
-    async with httpx.AsyncClient(timeout=10.0, proxy=settings.proxy_url) as client:
-        emails_map = await probe_account_emails_map(
-            cookie_dict, auth_user="0", client=client
-        )
-        while True:
-            u_index = str(auth_user_idx)
-            headers = build_makersuite_headers(
-                cookie_dict,
-                auth_user=u_index,
-                include_visit_id=True,
-            )
-            url = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, proxy=proxy_url) as client:
             try:
-                resp = await client.post(url, headers=headers, content="[]")
-                # 200 (OK), 400 (Bad Request on param but authed), 403 (Forbidden/Permission/Quota) 均表示此账号 Session 存在
-                # 401 表示该 auth_user 未登录或 Session 无效
-                if resp.status_code in (200, 400, 403):
-                    consecutive_failures = 0
-                    detected_tier = "Free"
-                    tier_url = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetAiStudioBenefitTier"
-                    try:
-                        tier_resp = await client.post(
-                            tier_url, headers=headers, content="[]"
-                        )
-                        if tier_resp.status_code == 200:
-                            detected_tier = parse_benefit_tier_response(tier_resp.text)
-                    except Exception:
-                        pass
-                    detected_email = emails_map.get(u_index)
-                    if not detected_email:
+                emails_map = await probe_account_emails_map(
+                    cookie_dict, auth_user="0", client=client
+                )
+            except Exception as e:
+                emails_map = {}
+                logger.warning(
+                    "探活子账号 u/0 邮箱请求异常（当前代理：%s）：%s",
+                    proxy_label,
+                    e,
+                )
+            while True:
+                u_index = str(auth_user_idx)
+                headers = build_makersuite_headers(
+                    cookie_dict,
+                    auth_user=u_index,
+                    include_visit_id=True,
+                )
+                url = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListModels"
+                try:
+                    resp = await client.post(url, headers=headers, content="[]")
+                    # 200 (OK), 400 (Bad Request on param but authed), 403 (Forbidden/Permission/Quota) 均表示此账号 Session 存在
+                    # 401 表示该 auth_user 未登录或 Session 无效
+                    if resp.status_code in (200, 400, 403):
+                        consecutive_failures = 0
+                        detected_tier = "Free"
+                        tier_url = "https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GetAiStudioBenefitTier"
                         try:
-                            extra_map = await probe_account_emails_map(
-                                cookie_dict, auth_user=u_index, client=client
+                            tier_resp = await client.post(
+                                tier_url, headers=headers, content="[]"
                             )
-                            emails_map.update(extra_map)
-                            detected_email = emails_map.get(u_index)
+                            if tier_resp.status_code == 200:
+                                detected_tier = parse_benefit_tier_response(
+                                    tier_resp.text
+                                )
                         except Exception:
                             pass
-                    valid_accounts.append(
-                        {
-                            "auth_user": u_index,
-                            "status_code": resp.status_code,
-                            "name": f"Google Account (u/{u_index})",
-                            "email": detected_email,
-                            "tier": detected_tier,
-                        }
-                    )
-                    logger.info(
-                        "探活子账号 u/%s 成功: 状态码=%d, 邮箱=%s, 等级=%s",
+                        detected_email = emails_map.get(u_index)
+                        if not detected_email:
+                            try:
+                                extra_map = await probe_account_emails_map(
+                                    cookie_dict, auth_user=u_index, client=client
+                                )
+                                emails_map.update(extra_map)
+                                detected_email = emails_map.get(u_index)
+                            except Exception:
+                                pass
+                        valid_accounts.append(
+                            {
+                                "auth_user": u_index,
+                                "status_code": resp.status_code,
+                                "name": f"Google Account (u/{u_index})",
+                                "email": detected_email,
+                                "tier": detected_tier,
+                            }
+                        )
+                        logger.info(
+                            "探活子账号 u/%s 成功: 状态码=%d, 邮箱=%s, 等级=%s",
+                            u_index,
+                            resp.status_code,
+                            mask_email(detected_email) if detected_email else "无",
+                            detected_tier,
+                        )
+                    elif resp.status_code == 401:
+                        consecutive_failures += 1
+                        logger.debug("子账号 u/%s 未授权 (HTTP 401)", u_index)
+                    else:
+                        consecutive_failures += 1
+                        last_unexpected_status = resp.status_code
+                        logger.warning(
+                            "子账号 u/%s 探活返回非预期 HTTP %d（当前代理：%s），"
+                            "请检查该端口是否真的是 HTTP/SOCKS 代理",
+                            u_index,
+                            resp.status_code,
+                            proxy_label,
+                        )
+                except Exception as e:
+                    consecutive_failures += 1
+                    last_rpc_error = f"{type(e).__name__}: {e}"
+                    logger.warning(
+                        "子账号 u/%s 探活网络异常（当前代理：%s）：%s",
                         u_index,
-                        resp.status_code,
-                        mask_email(detected_email) if detected_email else "无",
-                        detected_tier,
+                        proxy_label,
+                        e,
                     )
-                elif resp.status_code == 401:
-                    consecutive_failures += 1
-                    logger.debug("子账号 u/%s 未授权 (HTTP 401)", u_index)
-                else:
-                    consecutive_failures += 1
-                    logger.debug(
-                        "子账号 u/%s 探活返回 HTTP %d", u_index, resp.status_code
-                    )
-            except Exception as e:
-                consecutive_failures += 1
-                logger.debug("子账号 u/%s 探活请求异常: %s", u_index, e)
 
-            if consecutive_failures >= max_fails_in_a_row:
-                break
+                if consecutive_failures >= max_fails_in_a_row:
+                    break
 
-            auth_user_idx += 1
+                auth_user_idx += 1
+    except AccountProbeError:
+        raise
+    except Exception as e:
+        raise AccountProbeError(
+            f"账号探活失败（当前代理：{proxy_label}）：{type(e).__name__}: {e}"
+        ) from e
 
+    if not valid_accounts:
+        if last_rpc_error:
+            raise AccountProbeError(
+                f"账号探活失败（当前代理：{proxy_label}）：{last_rpc_error}"
+            )
+        if last_unexpected_status is not None:
+            raise AccountProbeError(
+                f"账号探活失败（当前代理：{proxy_label}）：上游返回非预期 HTTP "
+                f"{last_unexpected_status}，请检查代理端口是否指向真实的 HTTP/SOCKS 代理"
+            )
     return valid_accounts

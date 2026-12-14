@@ -566,3 +566,69 @@ async def test_rotate_google_cookies_and_sibling_sync(tmp_path):
         assert session.active_context.cookies["__Secure-1PSIDTS"] == "rotated_ts_999"
     finally:
         await mock_client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_account_probe_raises_on_non_proxy_http_response(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from aistudio_api.infrastructure.account import cookie_parser
+
+    class _FakeClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args) -> bool:
+            return False
+
+        async def post(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(status_code=404, text="not a proxy")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(
+        cookie_parser, "probe_account_emails_map", AsyncMock(return_value={})
+    )
+    with pytest.raises(cookie_parser.AccountProbeError, match="404"):
+        await cookie_parser.probe_google_accounts_infinite(
+            {"SAPISID": "sapisid", "SID": "sid"}, max_fails_in_a_row=1
+        )
+
+
+@pytest.mark.asyncio
+async def test_account_probe_returns_empty_for_all_401(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from aistudio_api.infrastructure.account import cookie_parser
+
+    class _FakeClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args) -> bool:
+            return False
+
+        async def post(self, *_args, **_kwargs) -> SimpleNamespace:
+            return SimpleNamespace(status_code=401, text="")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(
+        cookie_parser, "probe_account_emails_map", AsyncMock(return_value={})
+    )
+    assert (
+        await cookie_parser.probe_google_accounts_infinite(
+            {"SAPISID": "sapisid", "SID": "sid"}, max_fails_in_a_row=1
+        )
+        == []
+    )
