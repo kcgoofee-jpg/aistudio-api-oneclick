@@ -95,10 +95,22 @@ export interface AutoRetryConfig {
   max_retries: number
 }
 
+export interface CacheReplayConfig {
+  enabled: boolean
+  ttl_seconds: number
+  max_entries: number
+}
+
+export interface CacheReplayStats {
+  active: number
+  ready: number
+}
+
 export interface EnhancementsConfig {
   anti_truncation: AntiTruncationConfig
   fake_stream: FakeStreamConfig
   auto_retry?: AutoRetryConfig
+  cache_replay?: CacheReplayConfig
 }
 
 export interface ModelAliasesConfig {
@@ -110,6 +122,7 @@ export interface ModelAliasesConfig {
 export interface PoolEnhancementsResponse {
   enhancements: EnhancementsConfig
   model_aliases: ModelAliasesConfig
+  cache_replay_stats?: CacheReplayStats
 }
 
 export interface ExperimentalRoutingConfig {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request, Response
 
 from aistudio_api.api.response_models import (
     GeminiCountTokensResponse,
@@ -35,12 +35,42 @@ router = APIRouter()
 async def generate_content(
     model_path: str,
     req: GeminiGenerateContentRequest,
+    request: Request,
+    response: Response,
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 generateContent 请求: model=%s", model_path)
+    from aistudio_api.application.cache_replay import (
+        build_replay_key,
+        complete_replay_hub,
+    )
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_cache_replay_settings,
+    )
     from aistudio_api.infrastructure.utils import activity_log
 
     activity_log.set_protocol("gemini")
+    replay_cfg = get_configured_cache_replay_settings()
+    if replay_cfg["enabled"]:
+        replay_key = build_replay_key(
+            channel="gemini_complete",
+            model_id=model_path,
+            gemini_req=req,
+        )
+        replay_entry, replay_hit = complete_replay_hub.attach_or_start(
+            key=replay_key,
+            model_id=model_path,
+            producer=lambda: handle_gemini_generate_content(
+                model_path, req, client, stream=False
+            ),
+            ttl_seconds=int(replay_cfg["ttl_seconds"]),
+            max_entries=int(replay_cfg["max_entries"]),
+        )
+        result = await complete_replay_hub.await_for_client(
+            replay_entry, request=request
+        )
+        response.headers["X-Cache-Replay"] = "hit" if replay_hit else "miss"
+        return result
     return await handle_gemini_generate_content(model_path, req, client, stream=False)
 
 
@@ -51,9 +81,33 @@ async def stream_generate_content(
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 streamGenerateContent 请求: model=%s", model_path)
+    from aistudio_api.application.cache_replay import (
+        build_replay_key,
+        stream_replay_hub,
+    )
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_cache_replay_settings,
+    )
     from aistudio_api.infrastructure.utils import activity_log
 
     activity_log.set_protocol("gemini")
+    replay_cfg = get_configured_cache_replay_settings()
+    if replay_cfg["enabled"]:
+        replay_key = build_replay_key(
+            channel="gemini_stream",
+            model_id=model_path,
+            gemini_req=req,
+        )
+        streaming_resp, _ = await stream_replay_hub.attach_or_start(
+            key=replay_key,
+            model_id=model_path,
+            upstream_factory=lambda: handle_gemini_generate_content(
+                model_path, req, client, stream=True
+            ),
+            ttl_seconds=int(replay_cfg["ttl_seconds"]),
+            max_entries=int(replay_cfg["max_entries"]),
+        )
+        return streaming_resp
     return await handle_gemini_generate_content(model_path, req, client, stream=True)
 
 

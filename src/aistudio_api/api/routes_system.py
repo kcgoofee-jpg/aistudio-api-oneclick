@@ -1497,6 +1497,7 @@ class EnhancementsUpdateRequest(BaseModel):
     anti_truncation: dict[str, object] | None = None
     fake_stream: dict[str, object] | None = None
     auto_retry: dict[str, object] | None = None
+    cache_replay: dict[str, object] | None = None
 
 
 class ExperimentalRoutingUpdateRequest(BaseModel):
@@ -1553,7 +1554,8 @@ async def update_pool_model_catalog(
 
 @protected_router.get("/pool/enhancements")
 async def get_pool_enhancements() -> dict[str, object]:
-    """读取网关增强能力配置（抗截断 / 假流式）与模型名兼容表。"""
+    """读取网关增强能力配置（抗截断 / 假流式 / 自动重试 / 断连缓存回放）与模型名兼容表。"""
+    from aistudio_api.application.cache_replay import get_replay_cache_stats
     from aistudio_api.infrastructure.gateway.model_defaults import (
         get_configured_enhancements,
         get_configured_model_aliases,
@@ -1562,6 +1564,7 @@ async def get_pool_enhancements() -> dict[str, object]:
     return {
         "enhancements": get_configured_enhancements(),
         "model_aliases": get_configured_model_aliases(),
+        "cache_replay_stats": get_replay_cache_stats(),
     }
 
 
@@ -1569,7 +1572,11 @@ async def get_pool_enhancements() -> dict[str, object]:
 async def update_pool_enhancements(
     req: EnhancementsUpdateRequest,
 ) -> dict[str, object]:
-    """修改抗截断 / 假流式配置并热重载（写入 config.yaml）。"""
+    """修改网关增强能力配置并热重载（写入 config.yaml）。"""
+    from aistudio_api.application.cache_replay import (
+        clear_all_replay_caches,
+        get_replay_cache_stats,
+    )
     from aistudio_api.infrastructure.gateway.model_defaults import (
         get_configured_enhancements,
         validate_config_sections,
@@ -1599,6 +1606,11 @@ async def update_pool_enhancements(
         ar_dict = dict(ar) if isinstance(ar, dict) else {}
         ar_dict.update(req.auto_retry)
         enh["auto_retry"] = ar_dict
+    if req.cache_replay is not None:
+        cr = enh.get("cache_replay")
+        cr_dict = dict(cr) if isinstance(cr, dict) else {}
+        cr_dict.update(req.cache_replay)
+        enh["cache_replay"] = cr_dict
     parsed["enhancements"] = enh
     try:
         validate_config_sections(parsed)
@@ -1612,14 +1624,24 @@ async def update_pool_enhancements(
     at_cfg = enh.get("anti_truncation")
     fs_cfg = enh.get("fake_stream")
     ar_cfg = enh.get("auto_retry")
+    cr_cfg = enh.get("cache_replay")
+    if isinstance(cr_cfg, dict) and not cr_cfg.get("enabled", False):
+        clear_all_replay_caches()
     logger.info(
-        "已更新增强配置: anti_truncation=%s, fake_stream=%s, auto_retry=%s(%s)",
+        "已更新增强配置: anti_truncation=%s, fake_stream=%s, auto_retry=%s(%s), cache_replay=%s(ttl=%ss,max=%s)",
         at_cfg.get("enabled") if isinstance(at_cfg, dict) else "?",
         fs_cfg.get("enabled") if isinstance(fs_cfg, dict) else "?",
         ar_cfg.get("enabled") if isinstance(ar_cfg, dict) else "?",
         ar_cfg.get("max_retries") if isinstance(ar_cfg, dict) else "?",
+        cr_cfg.get("enabled") if isinstance(cr_cfg, dict) else "?",
+        cr_cfg.get("ttl_seconds") if isinstance(cr_cfg, dict) else "?",
+        cr_cfg.get("max_entries") if isinstance(cr_cfg, dict) else "?",
     )
-    return {"ok": True, "enhancements": enh}
+    return {
+        "ok": True,
+        "enhancements": enh,
+        "cache_replay_stats": get_replay_cache_stats(),
+    }
 
 
 @protected_router.get("/pool/experimental-routing")

@@ -41,6 +41,7 @@ const proxyRuntimeDirect = computed(() => Boolean(config.value?.proxy?.runtime_d
 const liveModels = ref<LiveModel[]>([])
 const liveLoading = ref(false)
 const liveChatOnly = ref(false)
+const cacheReplayStats = ref<{ active: number; ready: number } | null>(null)
 
 async function loadConfig() {
   try {
@@ -57,7 +58,11 @@ async function loadEnhancements() {
     if (!data.auto_retry) {
       data.auto_retry = { enabled: false, max_retries: 0 }
     }
+    if (!data.cache_replay) {
+      data.cache_replay = { enabled: false, ttl_seconds: 600, max_entries: 20 }
+    }
     enh.value = data
+    cacheReplayStats.value = res.cache_replay_stats ?? null
   } catch {
     // ignore
   }
@@ -76,6 +81,9 @@ async function saveEnhancements() {
   try {
     const autoRetry = enh.value.auto_retry ?? { enabled: false, max_retries: 0 }
     const clampedRetries = Math.max(0, Math.min(10, Math.trunc(Number(autoRetry.max_retries) || 0)))
+    const cacheReplay = enh.value.cache_replay ?? { enabled: false, ttl_seconds: 600, max_entries: 20 }
+    const clampedTtl = Math.max(30, Math.min(3600, Math.trunc(Number(cacheReplay.ttl_seconds) || 600)))
+    const clampedMaxEntries = Math.max(1, Math.min(100, Math.trunc(Number(cacheReplay.max_entries) || 20)))
     const res = await poolApi.updateEnhancements({
       anti_truncation: { ...enh.value.anti_truncation },
       fake_stream: { ...enh.value.fake_stream },
@@ -83,12 +91,21 @@ async function saveEnhancements() {
         enabled: Boolean(autoRetry.enabled),
         max_retries: autoRetry.enabled ? clampedRetries : 0,
       },
+      cache_replay: {
+        enabled: Boolean(cacheReplay.enabled),
+        ttl_seconds: clampedTtl,
+        max_entries: clampedMaxEntries,
+      },
     })
     const saved = res.enhancements
     if (!saved.auto_retry) {
       saved.auto_retry = { enabled: false, max_retries: 0 }
     }
+    if (!saved.cache_replay) {
+      saved.cache_replay = { enabled: false, ttl_seconds: 600, max_entries: 20 }
+    }
     enh.value = saved
+    cacheReplayStats.value = res.cache_replay_stats ?? cacheReplayStats.value
     toast.success('网关增强配置已保存并热重载')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存失败')
@@ -182,14 +199,14 @@ onMounted(() => {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <Wand2 class="w-4 h-4 text-brand-600" />
-            <h3 class="text-sm font-semibold text-slate-900">输出增强与重试策略（抗截断 / 假流式 / 自动重试）</h3>
+            <h3 class="text-sm font-semibold text-slate-900">输出增强与容错策略（抗截断 / 假流式 / 自动重试 / 断连缓存回放）</h3>
           </div>
           <Button variant="primary" size="sm" :loading="savingEnh" @click="saveEnhancements">
             <Save class="w-3.5 h-3.5" /><span>保存增强配置</span>
           </Button>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
             <label class="flex items-center justify-between font-semibold text-slate-800 cursor-pointer">
               <span>抗截断模式（-抗截断）</span>
@@ -246,6 +263,50 @@ onMounted(() => {
               >
               <span>次（0~10）</span>
             </label>
+          </div>
+
+          <div v-if="enh.cache_replay" class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
+            <label class="flex items-center justify-between font-semibold text-slate-800 cursor-pointer">
+              <span class="inline-flex items-center gap-1.5">
+                <span>断连缓存回放（默认关闭）</span>
+                <span
+                  v-if="cacheReplayStats && (cacheReplayStats.active > 0 || cacheReplayStats.ready > 0)"
+                  class="rounded-full bg-brand-100 px-1.5 py-0.5 text-[10px] font-medium text-brand-700 whitespace-nowrap"
+                >
+                  续收 {{ cacheReplayStats.active }} / 待回放 {{ cacheReplayStats.ready }}
+                </span>
+              </span>
+              <input v-model="enh.cache_replay.enabled" type="checkbox" class="h-4 w-4 accent-brand-600">
+            </label>
+            <p class="text-[11px] text-slate-500">
+              酒馆等客户端切后台、锁屏或断网后，反代后台继续收完回复并暂存；重连再次发送相同请求直接回放、不重复扣额度。每条缓存成功回放一次后立即清除，不影响正常点重新生成（Swipe）。
+            </p>
+            <div class="flex flex-wrap items-center gap-3 text-slate-600">
+              <label class="flex items-center gap-1">
+                <span>保留</span>
+                <input
+                  v-model.number="enh.cache_replay.ttl_seconds"
+                  type="number"
+                  min="30"
+                  max="3600"
+                  :disabled="!enh.cache_replay.enabled"
+                  class="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono disabled:opacity-50 disabled:bg-slate-100"
+                >
+                <span>秒</span>
+              </label>
+              <label class="flex items-center gap-1">
+                <span>最多</span>
+                <input
+                  v-model.number="enh.cache_replay.max_entries"
+                  type="number"
+                  min="1"
+                  max="100"
+                  :disabled="!enh.cache_replay.enabled"
+                  class="w-14 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono disabled:opacity-50 disabled:bg-slate-100"
+                >
+                <span>条</span>
+              </label>
+            </div>
           </div>
         </div>
       </div>

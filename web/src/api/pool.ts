@@ -61,8 +61,16 @@ export const poolApi = {
     return request<PoolEnhancementsResponse>('/pool/enhancements')
   },
 
-  updateEnhancements(payload: Partial<EnhancementsConfig>): Promise<{ ok: boolean; enhancements: EnhancementsConfig }> {
-    return request<{ ok: boolean; enhancements: EnhancementsConfig }>('/pool/enhancements', {
+  updateEnhancements(payload: Partial<EnhancementsConfig>): Promise<{
+    ok: boolean
+    enhancements: EnhancementsConfig
+    cache_replay_stats?: { active: number; ready: number }
+  }> {
+    return request<{
+      ok: boolean
+      enhancements: EnhancementsConfig
+      cache_replay_stats?: { active: number; ready: number }
+    }>('/pool/enhancements', {
       method: 'PUT',
       body: JSON.stringify(payload),
     })

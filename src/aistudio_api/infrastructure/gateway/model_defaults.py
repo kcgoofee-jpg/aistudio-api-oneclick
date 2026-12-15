@@ -454,6 +454,12 @@ def _default_config() -> dict[str, object]:
                 "enabled": False,
                 "max_retries": 0,
             },
+            # 断连后台续收 + 一次性缓存回放：默认关闭，开启后客户端断连不中断上游，重连同请求直接回放
+            "cache_replay": {
+                "enabled": False,
+                "ttl_seconds": 600,
+                "max_entries": 20,
+            },
             # 模型列表：默认放开全部模型与基础原名，不做 60 条截断。
             "model_list": {
                 "chat_only": False,
@@ -1287,6 +1293,24 @@ def validate_config_sections(parsed: dict[str, object]) -> None:
                     raise ValueError(
                         "enhancements.auto_retry.max_retries 必须是 0~10 的整数"
                     )
+        cr = enh.get("cache_replay")
+        if cr is not None:
+            if not isinstance(cr, dict):
+                raise ValueError("enhancements.cache_replay 必须是字典结构")
+            if "enabled" in cr and not isinstance(cr["enabled"], bool):
+                raise ValueError("enhancements.cache_replay.enabled 必须是布尔值")
+            if "ttl_seconds" in cr:
+                ttl = cr["ttl_seconds"]
+                if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl < 30 or ttl > 3600:
+                    raise ValueError(
+                        "enhancements.cache_replay.ttl_seconds 必须是 30~3600 的整数"
+                    )
+            if "max_entries" in cr:
+                me = cr["max_entries"]
+                if not isinstance(me, int) or isinstance(me, bool) or me < 1 or me > 100:
+                    raise ValueError(
+                        "enhancements.cache_replay.max_entries 必须是 1~100 的整数"
+                    )
         mc = enh.get("model_catalog")
         if mc is not None:
             if not isinstance(mc, dict):
@@ -1642,6 +1666,39 @@ def get_configured_auto_retry_settings() -> dict[str, int | bool]:
         max_retries = 0
     max_retries = max(0, min(10, max_retries))
     return {"enabled": enabled, "max_retries": max_retries}
+
+
+def get_configured_cache_replay_settings() -> dict[str, int | bool]:
+    """读取断连后台续收与一次性缓存回放配置；默认关闭。"""
+    enh = get_configured_enhancements()
+    raw = enh.get("cache_replay")
+    cfg = raw if isinstance(raw, dict) else {}
+    enabled = bool(cfg.get("enabled", False))
+    raw_ttl = cfg.get("ttl_seconds", 600)
+    raw_max = cfg.get("max_entries", 20)
+    try:
+        ttl_seconds = (
+            int(str(raw_ttl))
+            if raw_ttl is not None and not isinstance(raw_ttl, bool)
+            else 600
+        )
+    except (TypeError, ValueError):
+        ttl_seconds = 600
+    try:
+        max_entries = (
+            int(str(raw_max))
+            if raw_max is not None and not isinstance(raw_max, bool)
+            else 20
+        )
+    except (TypeError, ValueError):
+        max_entries = 20
+    ttl_seconds = max(30, min(3600, ttl_seconds))
+    max_entries = max(1, min(100, max_entries))
+    return {
+        "enabled": enabled,
+        "ttl_seconds": ttl_seconds,
+        "max_entries": max_entries,
+    }
 
 
 def resolve_model_token_limits(model_id: str | None) -> tuple[int, int]:

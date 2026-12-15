@@ -207,6 +207,7 @@ def _build_stream_response(
     path: str = "/v1/chat/completions",
     request: Request | None = None,
     recover_empty: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> StreamingResponse:
     chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
@@ -489,10 +490,13 @@ def _build_stream_response(
             )
         yield "data: [DONE]\n\n"
 
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    if extra_headers:
+        headers.update(extra_headers)
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers=headers,
     )
 
 
@@ -517,12 +521,44 @@ async def _fake_stream_response(
         generate_complete,
     )
 
+    from aistudio_api.application.cache_replay import (
+        ReplayCompleteEntry,
+        build_replay_key,
+        complete_replay_hub,
+    )
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_cache_replay_settings,
+    )
+
     started = time.perf_counter()
     chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
-    gen_task = asyncio.create_task(
-        generate_complete(model_id, gemini_req, client, flags)
-    )
+    replay_cfg = get_configured_cache_replay_settings()
+    replay_entry: ReplayCompleteEntry[Any] | None = None
+    replay_hit = False
+    if replay_cfg["enabled"]:
+        replay_key = build_replay_key(
+            channel="openai_fake_stream",
+            model_id=model_id,
+            gemini_req=gemini_req,
+            extra={
+                "anti_truncation": bool(
+                    flags.anti_truncation and flags.explicit_anti_truncation
+                ),
+            },
+        )
+        replay_entry, replay_hit = complete_replay_hub.attach_or_start(
+            key=replay_key,
+            model_id=model_id,
+            producer=lambda: generate_complete(model_id, gemini_req, client, flags),
+            ttl_seconds=int(replay_cfg["ttl_seconds"]),
+            max_entries=int(replay_cfg["max_entries"]),
+        )
+        gen_task = replay_entry.bg_task
+    else:
+        gen_task = asyncio.create_task(
+            generate_complete(model_id, gemini_req, client, flags)
+        )
 
     async def event_stream() -> AsyncGenerator[str, None]:
         role_sent = False
@@ -548,7 +584,7 @@ async def _fake_stream_response(
                     )
                     role_sent = True
             try:
-                resp = await gen_task
+                resp = gen_task.result() if replay_entry is not None else await gen_task
                 content = gemini_response_to_openai(
                     resp, requested_model=requested_model
                 )
@@ -696,14 +732,20 @@ async def _fake_stream_response(
                     }
                 )
             yield "data: [DONE]\n\n"
+            if replay_entry is not None:
+                complete_replay_hub.mark_delivered(replay_entry)
         finally:
-            await _close_generation_task(gen_task)
+            if replay_entry is None:
+                await _close_generation_task(gen_task)
 
-    return _RequestStreamingResponse(
+    streaming_resp = _RequestStreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        generation_task=gen_task,
+        generation_task=None if replay_entry is not None else gen_task,
     )
+    if replay_entry is not None:
+        streaming_resp.headers["X-Cache-Replay"] = "hit" if replay_hit else "miss"
+    return streaming_resp
 
 
 @router.post("/v1/chat/completions")
@@ -821,11 +863,41 @@ async def chat_completions(
             request=request,
         )
 
+    from aistudio_api.application.cache_replay import (
+        build_replay_key,
+        complete_replay_hub,
+        stream_replay_hub,
+    )
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_cache_replay_settings,
+    )
+
+    replay_cfg = get_configured_cache_replay_settings()
+
     if stream:
+        replay_headers: dict[str, str] | None = None
         try:
-            gemini_response = await handle_gemini_generate_content(
-                model_id, gemini_req, client, stream=True, flags=flags
-            )
+            if replay_cfg["enabled"]:
+                replay_key = build_replay_key(
+                    channel="openai_stream",
+                    model_id=model_id,
+                    gemini_req=gemini_req,
+                    extra={"anti_truncation": bool(flags.anti_truncation)},
+                )
+                gemini_response, replay_hit = await stream_replay_hub.attach_or_start(
+                    key=replay_key,
+                    model_id=model_id,
+                    upstream_factory=lambda: handle_gemini_generate_content(
+                        model_id, gemini_req, client, stream=True, flags=flags
+                    ),
+                    ttl_seconds=int(replay_cfg["ttl_seconds"]),
+                    max_entries=int(replay_cfg["max_entries"]),
+                )
+                replay_headers = {"X-Cache-Replay": "hit" if replay_hit else "miss"}
+            else:
+                gemini_response = await handle_gemini_generate_content(
+                    model_id, gemini_req, client, stream=True, flags=flags
+                )
         except Exception as exc:
             return _error_from_exc(exc, request)
         return _build_stream_response(
@@ -835,10 +907,33 @@ async def chat_completions(
             path=request.url.path,
             request=request,
             recover_empty=_recover_empty,
+            extra_headers=replay_headers,
         )
 
+    complete_replay_headers: dict[str, str] | None = None
     try:
-        resp = await generate_complete(model_id, gemini_req, client, flags)
+        if replay_cfg["enabled"]:
+            replay_key = build_replay_key(
+                channel="openai_complete",
+                model_id=model_id,
+                gemini_req=gemini_req,
+                extra={"anti_truncation": bool(flags.anti_truncation)},
+            )
+            replay_entry, replay_hit = complete_replay_hub.attach_or_start(
+                key=replay_key,
+                model_id=model_id,
+                producer=lambda: generate_complete(model_id, gemini_req, client, flags),
+                ttl_seconds=int(replay_cfg["ttl_seconds"]),
+                max_entries=int(replay_cfg["max_entries"]),
+            )
+            resp = await complete_replay_hub.await_for_client(
+                replay_entry, request=request
+            )
+            complete_replay_headers = {
+                "X-Cache-Replay": "hit" if replay_hit else "miss"
+            }
+        else:
+            resp = await generate_complete(model_id, gemini_req, client, flags)
         content = gemini_response_to_openai(resp, requested_model=requested_model)
     except Exception as exc:
         return _error_from_exc(exc, request)
@@ -886,7 +981,7 @@ async def chat_completions(
                     }
                 ],
             }
-    return JSONResponse(content=content)
+    return JSONResponse(content=content, headers=complete_replay_headers)
 
 
 @router.post("/v1/completions")

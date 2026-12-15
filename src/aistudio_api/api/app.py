@@ -334,6 +334,13 @@ async def lifespan(_app: FastAPI):
 
     yield
     logger.info("正在关闭服务")
+    from aistudio_api.application.cache_replay import (
+        complete_replay_hub,
+        stream_replay_hub,
+    )
+
+    stream_replay_hub.clear_all()
+    complete_replay_hub.clear_all()
     stop_windows_proxy_watcher()
     for bg_task in (tier_task, rotate_task, keepalive_task, silent_task):
         if bg_task and not bg_task.done():
