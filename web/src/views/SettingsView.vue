@@ -274,10 +274,10 @@ onMounted(() => {
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
               <tr>
-                <th class="px-3 py-2 font-medium">模型 ID</th>
-                <th class="px-3 py-2 font-medium">名称</th>
-                <th class="px-3 py-2 font-medium">上下文</th>
-                <th class="px-3 py-2 font-medium">探活</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">模型 ID</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">名称</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">上下文</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">探活</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 font-mono text-[11px]">

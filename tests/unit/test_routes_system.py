@@ -245,3 +245,71 @@ async def test_network_info_and_api_cors():
             == "chrome-extension://pofkahaefknkpngnlamncaghpekkdola"
         )
 
+
+@pytest.mark.asyncio
+async def test_pool_models_probe_uses_keyword_args_and_bounds_concurrency(
+    monkeypatch,
+):
+    """逐个探活必须以关键字参数传入 AistudioContent、剥离 models/ 前缀，并限制并发度不超过 4。"""
+    import asyncio
+
+    from aistudio_api.api.state import runtime_state
+    from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
+    from aistudio_api.infrastructure.gateway.wire_types import AistudioContent
+
+    fake_models = [
+        {"id": f"models/gemini-test-{i}", "displayName": f"Gemini Test {i}"}
+        for i in range(10)
+    ]
+
+    async def _fake_get_models(*, session=None, force_refresh: bool = False):
+        return fake_models
+
+    monkeypatch.setattr(model_discovery, "get_models", _fake_get_models)
+
+    in_flight = 0
+    max_in_flight = 0
+    seen_calls: list[tuple[str, list[AistudioContent]]] = []
+
+    class _FakeClient:
+        session = None
+
+        async def count_tokens(
+            self,
+            *,
+            model: str,
+            contents: list[AistudioContent],
+            ctx=None,
+        ) -> dict[str, object]:
+            nonlocal in_flight, max_in_flight
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                assert isinstance(contents, list) and len(contents) == 1
+                assert isinstance(contents[0], AistudioContent)
+                seen_calls.append((model, contents))
+                await asyncio.sleep(0.02)
+                if model.endswith("gemini-test-9"):
+                    raise RuntimeError("403 forbidden")
+                return {"totalTokens": 1}
+            finally:
+                in_flight -= 1
+
+    monkeypatch.setattr(runtime_state, "client", _FakeClient())
+
+    async with _client() as client:
+        resp = await client.post("/pool/models/live?probe=true")
+        assert resp.status_code == 200
+        body = resp.json()
+
+    assert body["ok"] is True
+    assert body["probed"] is True
+    assert body["count"] == 10
+    assert len(seen_calls) == 10
+    assert 1 <= max_in_flight <= 4
+    probe_map = {row["id"]: row["probe"] for row in body["models"]}
+    assert probe_map["gemini-test-0"] == "ok"
+    assert "RuntimeError: 403 forbidden" in str(probe_map["gemini-test-9"])
+    assert any("1 个模型探活失败" in w for w in body["warnings"])
+
+

@@ -12,7 +12,7 @@ withDefaults(defineProps<Props>(), {
 
 <template>
   <span
-    class="inline-flex items-center justify-center font-medium rounded-full transition-colors"
+    class="inline-flex items-center justify-center whitespace-nowrap font-medium rounded-full transition-colors"
     :class="[
       size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-xs',
       {

@@ -931,17 +931,31 @@ async def pool_models_live(
     if probe and client is not None:
         import asyncio
 
-        async def _ping(model_id: str) -> tuple[str, str]:
-            try:
-                await client.count_tokens(
-                    f"models/{model_id}",
-                    {"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
-                )
-                return model_id, "ok"
-            except Exception as exc:
-                return model_id, f"{type(exc).__name__}: {exc}"[:200]
+        from aistudio_api.infrastructure.gateway.wire_types import AistudioContent
 
-        results = await asyncio.gather(*[_ping(str(m.get("id") or "")) for m in models])
+        probe_sem = asyncio.Semaphore(4)
+        probe_contents = [AistudioContent.from_user_prompt("ping")]
+
+        async def _ping(model_id: str) -> tuple[str, str]:
+            async with probe_sem:
+                try:
+                    await client.count_tokens(
+                        model=f"models/{model_id}",
+                        contents=probe_contents,
+                    )
+                    return model_id, "ok"
+                except Exception as exc:
+                    return model_id, f"{type(exc).__name__}: {exc}"[:200]
+
+        probe_ids: list[str] = []
+        seen_probe_ids: set[str] = set()
+        for m in models:
+            mid = str(m.get("id") or m.get("name") or "").removeprefix("models/").strip()
+            if mid and mid not in seen_probe_ids:
+                seen_probe_ids.add(mid)
+                probe_ids.append(mid)
+
+        results = await asyncio.gather(*[_ping(mid) for mid in probe_ids])
         replies = dict(results)
         failed = [k for k, v in replies.items() if v != "ok"]
         if failed:

@@ -282,60 +282,60 @@ usePolling(() => {
     </div>
 
     <!-- 顶部切换栏 -->
-    <div class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+    <div class="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
       <div class="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+          class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer"
           :class="activeTab === 'logs' ? 'bg-brand-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'"
           @click="activeTab = 'logs'"
         >
-          <Terminal class="w-3.5 h-3.5" />
+          <Terminal class="w-3.5 h-3.5 shrink-0" />
           <span>后端实时运行日志 ({{ logs.length }})</span>
         </button>
 
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+          class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer"
           :class="activeTab === 'errors' ? 'bg-brand-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'"
           @click="activeTab = 'errors'"
         >
-          <AlertTriangle class="w-3.5 h-3.5" />
+          <AlertTriangle class="w-3.5 h-3.5 shrink-0" />
           <span>报错排查记录 ({{ errors.length }})</span>
         </button>
 
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+          class="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer"
           :class="activeTab === 'activity' ? 'bg-brand-600 text-white shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'"
           @click="activeTab = 'activity'"
         >
-          <Activity class="w-3.5 h-3.5" />
+          <Activity class="w-3.5 h-3.5 shrink-0" />
           <span>实时调用记录 ({{ activity.length }})</span>
         </button>
       </div>
 
-      <span class="text-[11px] text-slate-400 font-mono">
+      <span class="text-[11px] text-slate-400 font-mono break-all">
         持久化日志文件: data/gateway.log · 报错文件: data/errors.jsonl
       </span>
     </div>
 
     <!-- 分页 1：后端实时日志 -->
-    <div v-show="activeTab === 'logs'" class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs space-y-3">
+    <div v-show="activeTab === 'logs'" class="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <input
             v-model="logSearch"
             type="text"
             placeholder="过滤日志关键词（如 401 / sync / error / model）"
-            class="w-64 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-mono outline-none focus:bg-white focus:border-brand-500"
+            class="w-full sm:w-64 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-mono outline-none focus:bg-white focus:border-brand-500"
           >
           <div class="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs">
             <button
               v-for="lvl in (['ALL', 'INFO', 'WARNING', 'ERROR'] as const)"
               :key="lvl"
               type="button"
-              class="px-2.5 py-1 rounded-lg transition-all cursor-pointer font-mono"
+              class="px-2.5 py-1 rounded-lg transition-all cursor-pointer font-mono whitespace-nowrap"
               :class="logLevelFilter === lvl ? 'bg-white text-slate-900 font-semibold shadow-2xs' : 'text-slate-500'"
               @click="logLevelFilter = lvl; loadLogs()"
             >
@@ -344,7 +344,7 @@ usePolling(() => {
           </div>
         </div>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
           <Button variant="outline" size="sm" @click="autoRefreshLogs = !autoRefreshLogs">
             <Pause v-if="autoRefreshLogs" class="w-3.5 h-3.5" />
             <Play v-else class="w-3.5 h-3.5" />
@@ -362,25 +362,27 @@ usePolling(() => {
         </div>
       </div>
 
-      <div class="rounded-xl bg-slate-950 text-slate-200 p-3.5 font-mono text-[11px] leading-relaxed h-[62vh] overflow-y-auto space-y-1">
+      <div class="rounded-xl bg-slate-950 text-slate-200 p-3 sm:p-3.5 font-mono text-[11px] leading-relaxed h-[62vh] overflow-y-auto space-y-1.5 sm:space-y-1">
         <div v-if="!filteredLogs.length" class="text-slate-500 py-10 text-center">
           暂无匹配的后端日志。
         </div>
         <div
           v-for="entry in filteredLogs"
           :key="entry.id"
-          class="flex items-start gap-2 border-b border-slate-800/60 pb-1 last:border-0"
+          class="flex flex-col sm:flex-row sm:items-start gap-0.5 sm:gap-2 border-b border-slate-800/60 pb-1.5 sm:pb-1 last:border-0"
         >
-          <span class="text-slate-500 shrink-0">{{ entry.time }}</span>
-          <span class="font-semibold shrink-0 w-16" :class="levelColor(entry.level)">[{{ entry.level }}]</span>
-          <span class="text-sky-400 shrink-0 max-w-[180px] truncate" :title="entry.logger">[{{ entry.logger }}]</span>
+          <div class="flex items-center gap-1.5 sm:contents text-[10px] sm:text-[11px]">
+            <span class="text-slate-500 shrink-0">{{ entry.time }}</span>
+            <span class="font-semibold shrink-0 sm:w-16" :class="levelColor(entry.level)">[{{ entry.level }}]</span>
+            <span class="text-sky-400 shrink-0 max-w-[160px] sm:max-w-[180px] truncate" :title="entry.logger">[{{ entry.logger }}]</span>
+          </div>
           <span class="whitespace-pre-wrap break-all text-slate-100">{{ entry.message }}</span>
         </div>
       </div>
     </div>
 
     <!-- 分页 2：报错记录 -->
-    <div v-show="activeTab === 'errors'" class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs space-y-3">
+    <div v-show="activeTab === 'errors'" class="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="text-xs text-slate-500">
           保留最近 {{ errorCapacity }} 条调用报错与上游原始错误内容，点击条目可展开堆栈并一键复制。
@@ -407,17 +409,17 @@ usePolling(() => {
         >
           <button
             type="button"
-            class="w-full px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-left text-xs hover:bg-slate-50 cursor-pointer"
+            class="w-full px-3 sm:px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-left text-xs hover:bg-slate-50 cursor-pointer"
             @click="errorOpen = errorOpen === err.id ? null : err.id"
           >
-            <span class="rounded border px-1.5 py-0.5 font-mono font-semibold" :class="errorStatusClass(err.status)">
+            <span class="inline-flex items-center whitespace-nowrap shrink-0 rounded border px-1.5 py-0.5 font-mono font-semibold" :class="errorStatusClass(err.status)">
               HTTP {{ err.status }}
             </span>
-            <span class="font-mono text-slate-400">{{ err.time }}</span>
-            <span class="font-mono text-slate-700 font-medium">{{ err.model || err.path }}</span>
-            <span class="flex-1 truncate text-slate-700">{{ err.message }}</span>
+            <span class="font-mono text-slate-400 whitespace-nowrap shrink-0">{{ err.time }}</span>
+            <span class="font-mono text-slate-700 font-medium break-all sm:break-normal">{{ err.model || err.path }}</span>
+            <span class="basis-full sm:basis-auto sm:flex-1 min-w-0 truncate text-slate-700">{{ err.message }}</span>
             <ChevronDown
-              class="w-4 h-4 text-slate-400 transition-transform"
+              class="w-4 h-4 text-slate-400 shrink-0 ml-auto transition-transform"
               :class="{ 'rotate-180': errorOpen === err.id }"
             />
           </button>
@@ -437,17 +439,17 @@ usePolling(() => {
     </div>
 
     <!-- 分页 3：实时调用活动 -->
-    <div v-show="activeTab === 'activity'" class="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs space-y-3">
+    <div v-show="activeTab === 'activity'" class="rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-2xs space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
           <span
-            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold"
+            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold whitespace-nowrap shrink-0"
             :class="activeCount > 0 ? 'border-sky-300 bg-sky-50 text-sky-700' : 'border-slate-200 bg-slate-50 text-slate-500'"
           >
             <span class="h-1.5 w-1.5 rounded-full" :class="activeCount > 0 ? 'animate-pulse bg-sky-500' : 'bg-slate-400'" />
             进行中 {{ activeCount }}
           </span>
-          <span class="text-slate-500">
+          <span class="text-slate-500 whitespace-nowrap">
             成功 {{ activityTotals.ok }} · 失败 {{ activityTotals.error }} · 平均 {{ fmtMs(activityTotals.avg_ms) }}
           </span>
         </div>
@@ -466,46 +468,114 @@ usePolling(() => {
         还没有调用记录。
       </div>
 
-      <div v-else class="overflow-x-auto rounded-xl border border-slate-200">
-        <table class="w-full text-left text-xs">
-          <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
-            <tr>
-              <th class="px-3 py-2 font-medium">时间</th>
-              <th class="px-3 py-2 font-medium">模型</th>
-              <th class="px-3 py-2 font-medium">协议</th>
-              <th class="px-3 py-2 font-medium">思考强度</th>
-              <th class="px-3 py-2 font-medium">结果</th>
-              <th class="px-3 py-2 font-medium text-right">上行 Token</th>
-              <th class="px-3 py-2 font-medium text-right">下行 Token</th>
-              <th class="px-3 py-2 font-medium text-right">总 Token</th>
-              <th class="px-3 py-2 font-medium text-right">耗时</th>
-              <th class="px-3 py-2 font-medium">账号</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 font-mono text-[11px]">
-            <tr v-for="item in activity" :key="item.id" class="hover:bg-slate-50/70">
-              <td class="px-3 py-2 text-slate-400 whitespace-nowrap">{{ item.time }}</td>
-              <td class="px-3 py-2 text-slate-800 max-w-[220px] truncate">{{ (item.model || '-').replace(/^models\//, '') }}</td>
-              <td class="px-3 py-2 text-slate-500">{{ item.protocol }} · {{ item.mode }}</td>
-              <td class="px-3 py-2 whitespace-nowrap">
-                <span class="rounded border px-1.5 py-0.5 font-semibold" :class="thinkingBadgeOf(item).cls">
+      <template v-else>
+        <!-- 手机小屏卡片列表：避免 10 列表格被挤压成竖排断字 -->
+        <div class="md:hidden space-y-2.5">
+          <div
+            v-for="item in activity"
+            :key="`m-${item.id}`"
+            class="rounded-xl border border-slate-200/90 bg-slate-50/40 p-3 space-y-2 text-xs"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="font-mono font-semibold text-slate-800 truncate" :title="item.model || '-'">
+                  {{ (item.model || '-').replace(/^models\//, '') }}
+                </div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-400">
+                  <span class="whitespace-nowrap">{{ item.time }}</span>
+                  <span class="text-slate-300">·</span>
+                  <span class="whitespace-nowrap text-slate-500">{{ item.protocol }} · {{ item.mode }}</span>
+                  <span class="text-slate-300">·</span>
+                  <span class="whitespace-nowrap text-slate-500">{{ fmtMs(item.duration_ms) }}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span
+                  class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none"
+                  :class="thinkingBadgeOf(item).cls"
+                >
                   {{ thinkingBadgeOf(item).label }}
                 </span>
-              </td>
-              <td class="px-3 py-2">
-                <span class="rounded border px-1.5 py-0.5 font-semibold" :class="activityStatusOf(item).cls">
+                <span
+                  class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-semibold leading-none"
+                  :class="activityStatusOf(item).cls"
+                >
                   {{ activityStatusOf(item).label }}
                 </span>
-              </td>
-              <td class="px-3 py-2 text-right text-slate-600 whitespace-nowrap">{{ item.prompt_tokens ? item.prompt_tokens.toLocaleString() : '-' }}</td>
-              <td class="px-3 py-2 text-right text-slate-600 whitespace-nowrap">{{ item.completion_tokens ? item.completion_tokens.toLocaleString() : '-' }}</td>
-              <td class="px-3 py-2 text-right text-slate-500 whitespace-nowrap">{{ item.total_tokens ? item.total_tokens.toLocaleString() : '-' }}</td>
-              <td class="px-3 py-2 text-right text-slate-500">{{ fmtMs(item.duration_ms) }}</td>
-              <td class="px-3 py-2 text-slate-600 truncate max-w-[180px]">{{ item.account_email || item.account_id || '-' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5 rounded-lg bg-white/80 border border-slate-200/70 px-2.5 py-1.5 font-mono text-[11px]">
+              <div class="min-w-0">
+                <div class="text-[10px] text-slate-400">上行</div>
+                <div class="text-slate-700 font-medium tabular-nums truncate">
+                  {{ item.prompt_tokens ? item.prompt_tokens.toLocaleString() : '-' }}
+                </div>
+              </div>
+              <div class="min-w-0 text-center">
+                <div class="text-[10px] text-slate-400">下行</div>
+                <div class="text-slate-700 font-medium tabular-nums truncate">
+                  {{ item.completion_tokens ? item.completion_tokens.toLocaleString() : '-' }}
+                </div>
+              </div>
+              <div class="min-w-0 text-right">
+                <div class="text-[10px] text-slate-400">总 Token</div>
+                <div class="text-slate-600 tabular-nums truncate">
+                  {{ item.total_tokens ? item.total_tokens.toLocaleString() : '-' }}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono">
+              <span class="truncate" :title="item.account_email || item.account_id || '-'">
+                账号: {{ item.account_email || item.account_id || '-' }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 平板 / 桌面完整表格 -->
+        <div class="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full min-w-[820px] text-left text-xs">
+            <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+              <tr>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">时间</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">模型</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">协议</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">思考强度</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">结果</th>
+                <th class="px-3 py-2 font-medium text-right whitespace-nowrap">上行 Token</th>
+                <th class="px-3 py-2 font-medium text-right whitespace-nowrap">下行 Token</th>
+                <th class="px-3 py-2 font-medium text-right whitespace-nowrap">总 Token</th>
+                <th class="px-3 py-2 font-medium text-right whitespace-nowrap">耗时</th>
+                <th class="px-3 py-2 font-medium whitespace-nowrap">账号</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 font-mono text-[11px]">
+              <tr v-for="item in activity" :key="item.id" class="hover:bg-slate-50/70">
+                <td class="px-3 py-2 text-slate-400 whitespace-nowrap">{{ item.time }}</td>
+                <td class="px-3 py-2 text-slate-800 max-w-[220px] truncate" :title="item.model || '-'">{{ (item.model || '-').replace(/^models\//, '') }}</td>
+                <td class="px-3 py-2 text-slate-500 whitespace-nowrap">{{ item.protocol }} · {{ item.mode }}</td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  <span class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold" :class="thinkingBadgeOf(item).cls">
+                    {{ thinkingBadgeOf(item).label }}
+                  </span>
+                </td>
+                <td class="px-3 py-2 whitespace-nowrap">
+                  <span class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold" :class="activityStatusOf(item).cls">
+                    {{ activityStatusOf(item).label }}
+                  </span>
+                </td>
+                <td class="px-3 py-2 text-right text-slate-600 whitespace-nowrap tabular-nums">{{ item.prompt_tokens ? item.prompt_tokens.toLocaleString() : '-' }}</td>
+                <td class="px-3 py-2 text-right text-slate-600 whitespace-nowrap tabular-nums">{{ item.completion_tokens ? item.completion_tokens.toLocaleString() : '-' }}</td>
+                <td class="px-3 py-2 text-right text-slate-500 whitespace-nowrap tabular-nums">{{ item.total_tokens ? item.total_tokens.toLocaleString() : '-' }}</td>
+                <td class="px-3 py-2 text-right text-slate-500 whitespace-nowrap tabular-nums">{{ fmtMs(item.duration_ms) }}</td>
+                <td class="px-3 py-2 text-slate-600 truncate max-w-[180px]" :title="item.account_email || item.account_id || '-'">{{ item.account_email || item.account_id || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
     </div>
   </div>
 </template>

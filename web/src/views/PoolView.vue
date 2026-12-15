@@ -1395,11 +1395,11 @@ const curlExample = computed(() => {
           <table class="w-full text-left text-[11px]">
             <thead class="bg-gray-50 text-gray-500">
               <tr>
-                <th class="px-2.5 py-1.5 font-medium">账号</th>
-                <th class="px-2.5 py-1.5 font-medium">Cookie 年龄</th>
-                <th class="px-2.5 py-1.5 font-medium">上次续期</th>
-                <th class="px-2.5 py-1.5 font-medium">状态</th>
-                <th class="px-2.5 py-1.5 font-medium text-right">操作</th>
+                <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">账号</th>
+                <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">Cookie 年龄</th>
+                <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">上次续期</th>
+                <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">状态</th>
+                <th class="px-2.5 py-1.5 font-medium text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
@@ -1410,13 +1410,13 @@ const curlExample = computed(() => {
                 </td>
                 <td class="whitespace-nowrap px-2.5 py-1.5 text-gray-500">{{ cookieAgeText(row.age_minutes) }}</td>
                 <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-gray-400">{{ row.last_ok_text || '-' }}</td>
-                <td class="px-2.5 py-1.5">
-                  <span v-if="row.needs_verification" class="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-800">需验证</span>
+                <td class="px-2.5 py-1.5 whitespace-nowrap">
+                  <span v-if="row.needs_verification" class="inline-flex items-center whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-800">需验证</span>
                   <span v-else-if="row.ok === true"
-                    class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                    class="inline-flex items-center whitespace-nowrap rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
                     正常{{ row.changed ? ' · 已续期' : '' }}
                   </span>
-                  <span v-else-if="row.ok === false" class="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-rose-700"
+                  <span v-else-if="row.ok === false" class="inline-flex items-center whitespace-nowrap rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-rose-700"
                     :title="row.error || ''">
                     {{ (row.note || row.error || '').includes('浏览器登录') ? '需浏览器登录' : '失败' }}
                   </span>
@@ -1482,14 +1482,14 @@ const curlExample = computed(() => {
         <table class="w-full text-left text-[11px]">
           <thead class="bg-gray-50 text-gray-500">
             <tr>
-              <th class="px-2.5 py-1.5 font-medium">时间</th>
-              <th class="px-2.5 py-1.5 font-medium">模型</th>
-              <th class="px-2.5 py-1.5 font-medium">方式</th>
-              <th class="px-2.5 py-1.5 font-medium">结果</th>
-              <th class="px-2.5 py-1.5 font-medium text-right">上行 Token</th>
-              <th class="px-2.5 py-1.5 font-medium text-right">下行 Token</th>
-              <th class="px-2.5 py-1.5 font-medium text-right">耗时</th>
-              <th class="px-2.5 py-1.5 font-medium">账号</th>
+              <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">时间</th>
+              <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">模型</th>
+              <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">方式</th>
+              <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">结果</th>
+              <th class="px-2.5 py-1.5 font-medium text-right whitespace-nowrap">上行 Token</th>
+              <th class="px-2.5 py-1.5 font-medium text-right whitespace-nowrap">下行 Token</th>
+              <th class="px-2.5 py-1.5 font-medium text-right whitespace-nowrap">耗时</th>
+              <th class="px-2.5 py-1.5 font-medium whitespace-nowrap">账号</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100">
@@ -1503,7 +1503,7 @@ const curlExample = computed(() => {
                 <span class="ml-1">{{ item.mode }}</span>
               </td>
               <td class="whitespace-nowrap px-2.5 py-1.5">
-                <span class="rounded border px-1.5 py-0.5 font-semibold" :class="activityStatusOf(item).cls">
+                <span class="inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 font-semibold" :class="activityStatusOf(item).cls">
                   {{ activityStatusOf(item).label }}
                 </span>
                 <span v-if="item.http_status" class="ml-1 font-mono text-gray-400">{{ item.http_status }}</span>

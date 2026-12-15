@@ -50,25 +50,25 @@ const statList = computed(() => {
         <thead>
           <tr class="bg-gray-50/70 border-b border-gray-100 text-xs font-semibold text-gray-500 uppercase tracking-wider">
             <th class="py-3 px-4 w-8" />
-            <th class="py-3 px-4">
+            <th class="py-3 px-4 whitespace-nowrap">
               模型标识
             </th>
-            <th class="py-3 px-3 text-center">
+            <th class="py-3 px-3 text-center whitespace-nowrap">
               请求数
             </th>
-            <th class="py-3 px-3 text-center">
+            <th class="py-3 px-3 text-center whitespace-nowrap">
               成功
             </th>
-            <th class="py-3 px-3 text-center">
+            <th class="py-3 px-3 text-center whitespace-nowrap">
               429
             </th>
-            <th class="py-3 px-3 text-center">
+            <th class="py-3 px-3 text-center whitespace-nowrap">
               错误
             </th>
-            <th class="py-3 px-4 text-center">
+            <th class="py-3 px-4 text-center whitespace-nowrap">
               Tokens
             </th>
-            <th class="py-3 px-6 text-right">
+            <th class="py-3 px-6 text-right whitespace-nowrap">
               最后调用
             </th>
           </tr>
