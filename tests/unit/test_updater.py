@@ -267,3 +267,63 @@ def test_git_clone_uses_update_state_after_zip_apply(tmp_path: Path) -> None:
     assert res["local"]["source"] == "update_state"
 
 
+def test_apply_update_does_not_false_trigger_extension_or_deps_when_unchanged(
+    tmp_path: Path,
+) -> None:
+    """全量 zip 包含未改动的扩展与依赖（含 CRLF/LF 差异或仅改 pyproject 版本号）时，不得误报变动。"""
+    updater = _load_updater_module()
+    (tmp_path / "extension").mkdir()
+    # 本地文件使用 CRLF 换行，上游 zip 使用 LF 换行，内容完全一致
+    (tmp_path / "extension" / "background.js").write_bytes(b"const v = 1;\r\nconsole.log(v);\r\n")
+    (tmp_path / "requirements.txt").write_bytes(b"fastapi>=0.115.0\r\nuvicorn>=0.30.0\r\n")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "aistudio-api"\nversion = "0.1.0"\ndependencies = ["fastapi>=0.115.0"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("old = 1\n", encoding="utf-8")
+
+    archive = _make_archive_zip(
+        {
+            "extension/background.js": "const v = 1;\nconsole.log(v);\n",
+            "requirements.txt": "fastapi>=0.115.0\nuvicorn>=0.30.0\n",
+            # 仅改了版本号，dependencies 没变 -> 不应误报依赖变化
+            "pyproject.toml": '[project]\nname = "aistudio-api"\nversion = "0.1.1"\ndependencies = ["fastapi>=0.115.0"]\n',
+            "src/app.py": "new = 2\n",
+        }
+    )
+    res = updater.apply_upstream_update(
+        tmp_path,
+        archive_bytes=archive,
+        remote_override={"commit_sha": "abc1234", "short_sha": "abc1234"},
+    )
+    assert res["ok"] is True
+    assert res["extension_updated"] is False
+    assert res["extension_changed_files"] == []
+    assert res["deps_updated"] is False
+    assert res["deps_changed_files"] == []
+    assert res["unchanged_count"] == 2
+    assert res["updated_count"] == 2
+    assert set(res["updated_files"]) == {"pyproject.toml", "src/app.py"}
+
+    # 当扩展与依赖真的发生变化时，必须准确标记为 True
+    archive_real_change = _make_archive_zip(
+        {
+            "extension/background.js": "const v = 2;\nconsole.log(v);\n",
+            "requirements.txt": "fastapi>=0.115.0\nuvicorn>=0.30.0\nhttpx>=0.28.0\n",
+            "pyproject.toml": '[project]\nname = "aistudio-api"\nversion = "0.1.2"\ndependencies = ["fastapi>=0.115.0", "httpx>=0.28.0"]\n',
+        }
+    )
+    res2 = updater.apply_upstream_update(
+        tmp_path,
+        archive_bytes=archive_real_change,
+        remote_override={"commit_sha": "def5678", "short_sha": "def5678"},
+    )
+    assert res2["ok"] is True
+    assert res2["extension_updated"] is True
+    assert res2["extension_changed_files"] == ["extension/background.js"]
+    assert res2["deps_updated"] is True
+    assert set(res2["deps_changed_files"]) == {"requirements.txt", "pyproject.toml"}
+
+
+

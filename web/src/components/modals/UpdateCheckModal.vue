@@ -31,6 +31,8 @@ const emit = defineEmits<{
 const toast = useToastStore()
 const loading = ref(false)
 const applying = ref(false)
+const restarting = ref(false)
+const restartStatusText = ref('')
 const showFiles = ref(false)
 const errorMsg = ref('')
 const data = ref<SystemUpdateCheckResponse | null>(props.initialData ?? null)
@@ -124,15 +126,48 @@ async function runCheck() {
   }
 }
 
+async function waitForGatewayRestart() {
+  restarting.value = true
+  restartStatusText.value = '服务正在自动重启，等待新版本上线...'
+  // 先稍等旧服务优雅退出释放端口
+  await new Promise((r) => setTimeout(r, 1800))
+  const maxAttempts = 30
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const h = await systemApi.health()
+      if (h && h.status === 'ok') {
+        restartStatusText.value = '新版服务已就绪，正在自动刷新页面...'
+        toast.success('服务已自动重启完成，正在加载新版控制台')
+        await new Promise((r) => setTimeout(r, 900))
+        window.location.reload()
+        return
+      }
+    } catch {
+      // 重启期间连接断开属正常现象，继续轮询等待
+    }
+    restartStatusText.value = `服务正在重启中，等待恢复（${i + 1}/${maxAttempts}）...`
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+  restarting.value = false
+  restartStatusText.value = '等待服务恢复超时，请手动刷新页面或检查启动器窗口。'
+  toast.error('等待服务自动重启超时，请检查网关窗口')
+}
+
 async function handleApplyUpdate() {
-  if (applying.value) return
+  if (applying.value || restarting.value) return
   applying.value = true
   applyResult.value = null
+  restartStatusText.value = ''
   try {
     const res = await systemApi.applyUpdate()
     applyResult.value = res
-    toast.success(`已拉取并更新 ${res.updated_count} 个文件，重启服务后生效`)
-    await runCheck()
+    if (res.restarting) {
+      toast.success(`本次实际更新 ${res.updated_count} 个文件，服务正在自动重启...`)
+      void waitForGatewayRestart()
+    } else {
+      toast.success(`本次实际更新 ${res.updated_count} 个文件，请重启服务后生效`)
+      await runCheck()
+    }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '拉取更新失败'
     toast.error(msg)
@@ -271,14 +306,33 @@ watch(
         class="rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 p-3.5 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5"
       >
         <div class="font-semibold">
-          更新包已覆盖完成：共更新 {{ applyResult.updated_count }} 个文件（已保留 data / config.yaml / .venv 共 {{ applyResult.skipped_count }} 项）
+          更新完成：本次实际更新 {{ applyResult.updated_count }} 个文件
+          <span v-if="typeof applyResult.unchanged_count === 'number'">
+            （跳过 {{ applyResult.unchanged_count }} 个未改动文件，保留 {{ applyResult.skipped_count }} 项本地数据/配置）
+          </span>
+          <span v-else>
+            （已保留 data / config.yaml / .venv 共 {{ applyResult.skipped_count }} 项）
+          </span>
         </div>
-        <div>请重新启动网关服务（关闭窗口后重新双击 start.bat，或重启后端进程）使新版代码完全生效。</div>
+        <div
+          v-if="restarting || restartStatusText"
+          class="flex items-center gap-2 font-medium text-brand-700 dark:text-brand-300"
+        >
+          <RefreshCw v-if="restarting" class="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>{{ restartStatusText }}</span>
+        </div>
+        <div v-else>
+          请重新启动网关服务使新版代码完全生效。
+        </div>
         <div v-if="applyResult.extension_updated" class="text-amber-700 dark:text-amber-300 font-medium">
-          提示：本次更新包含浏览器扩展变动，建议在浏览器扩展管理页点击刷新扩展。
+          提示：本次更新包含浏览器扩展实际变动
+          <span v-if="applyResult.extension_changed_files?.length" class="font-mono text-[11px]">
+            （{{ applyResult.extension_changed_files.slice(0, 4).join(', ') }}）
+          </span>
+          ，请在浏览器扩展管理页点击刷新扩展。
         </div>
         <div v-if="applyResult.deps_updated" class="text-amber-700 dark:text-amber-300 font-medium">
-          提示：本次更新包含 Python 依赖调整，重启 start.bat 时会自动检查补齐。
+          提示：本次更新包含 Python 依赖清单实际调整，如重启后报缺包可运行一次 install.bat 补齐。
         </div>
         <div v-if="applyResult.failed_files?.length" class="text-rose-700 dark:text-rose-300">
           有 {{ applyResult.failed_files.length }} 个文件因占用未能覆盖（可关闭服务后使用启动菜单「10 检查更新」重试）：{{ applyResult.failed_files.join(', ') }}
@@ -359,7 +413,7 @@ watch(
         </a>
 
         <div class="flex items-center gap-2">
-          <Button variant="outline" size="sm" :loading="loading" @click="runCheck">
+          <Button variant="outline" size="sm" :loading="loading" :disabled="applying || restarting" @click="runCheck">
             <RefreshCw class="w-3.5 h-3.5" />
             <span>重新检查</span>
           </Button>
@@ -367,11 +421,11 @@ watch(
             v-if="data?.ok && data.has_update"
             variant="primary"
             size="sm"
-            :loading="applying"
+            :loading="applying || restarting"
             @click="handleApplyUpdate"
           >
             <Download class="w-3.5 h-3.5" />
-            <span>立即拉取更新</span>
+            <span>{{ restarting ? '正在自动重启...' : '立即拉取更新' }}</span>
           </Button>
         </div>
       </div>

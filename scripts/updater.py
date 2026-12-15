@@ -62,6 +62,104 @@ PRESERVED_PREFIXES: tuple[str, ...] = (
     "waa-signer/.deps/",
 )
 
+# Text extensions whose CRLF/LF differences should NOT be treated as real content changes
+TEXT_FILE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".ts",
+        ".tsx",
+        ".vue",
+        ".json",
+        ".html",
+        ".htm",
+        ".css",
+        ".scss",
+        ".toml",
+        ".yaml",
+        ".yml",
+        ".txt",
+        ".md",
+        ".ps1",
+        ".bat",
+        ".cmd",
+        ".sh",
+        ".cfg",
+        ".ini",
+        ".env",
+        ".gitignore",
+        ".gitattributes",
+        ".dockerignore",
+        ".repomixignore",
+        ".svg",
+        ".xml",
+    }
+)
+TEXT_FILE_NAMES: frozenset[str] = frozenset(
+    {
+        "Dockerfile",
+        "LICENSE",
+        "NOTICE",
+        ".gitignore",
+        ".gitattributes",
+        ".dockerignore",
+        ".repomixignore",
+        ".env.example",
+    }
+)
+
+
+def _is_text_file(path: Path) -> bool:
+    return path.suffix.lower() in TEXT_FILE_EXTENSIONS or path.name in TEXT_FILE_NAMES
+
+
+def _files_have_same_content(src: Path, dst: Path) -> bool:
+    """Compare src and dst bytes, ignoring pure CRLF vs LF line-ending differences for text files."""
+    if not dst.is_file():
+        return False
+    try:
+        src_bytes = src.read_bytes()
+        dst_bytes = dst.read_bytes()
+    except OSError:
+        return False
+    if src_bytes == dst_bytes:
+        return True
+    if _is_text_file(src) and b"\x00" not in src_bytes and b"\x00" not in dst_bytes:
+        return src_bytes.replace(b"\r\n", b"\n") == dst_bytes.replace(b"\r\n", b"\n")
+    return False
+
+
+def _extract_pyproject_dependency_spec(path: Path) -> Any:
+    """Extract only dependency declarations from pyproject.toml so version/tool edits don't trigger deps_updated."""
+    if not path.is_file():
+        return None
+    try:
+        import tomllib
+
+        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+        proj = data.get("project") if isinstance(data, dict) else {}
+        if not isinstance(proj, dict):
+            return None
+        return {
+            "requires-python": proj.get("requires-python"),
+            "dependencies": proj.get("dependencies"),
+            "optional-dependencies": proj.get("optional-dependencies"),
+        }
+    except Exception:
+        # 解析失败时退回按文本内容比对
+        try:
+            return path.read_bytes().replace(b"\r\n", b"\n")
+        except OSError:
+            return None
+
+
+def _pyproject_deps_changed(src: Path, dst: Path) -> bool:
+    if not dst.is_file():
+        return True
+    return _extract_pyproject_dependency_spec(src) != _extract_pyproject_dependency_spec(dst)
+
 
 def _configure_stdio_utf8() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -805,8 +903,11 @@ def apply_upstream_update(
     )
 
     updated_files: list[str] = []
+    unchanged_count = 0
     skipped_files: list[str] = []
     failed_files: list[str] = []
+    extension_changed_files: list[str] = []
+    deps_changed_files: list[str] = []
     extension_updated = False
     deps_updated = False
 
@@ -840,14 +941,24 @@ def apply_upstream_update(
                 skipped_files.append(rel_posix)
                 continue
             dst_file = root / rel
+            if _files_have_same_content(src_file, dst_file):
+                unchanged_count += 1
+                continue
+            # 在覆盖前精准判断 pyproject.toml 是否真的改动了依赖声明
+            pyproject_dep_diff = (
+                rel_posix == "pyproject.toml"
+                and _pyproject_deps_changed(src_file, dst_file)
+            )
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(src_file, dst_file)
                 updated_files.append(rel_posix)
                 if rel_posix.startswith(("extension/", "extension-firefox/")):
                     extension_updated = True
-                if rel_posix in ("pyproject.toml", "requirements.txt"):
+                    extension_changed_files.append(rel_posix)
+                if rel_posix in ("requirements.txt", "uv.lock") or pyproject_dep_diff:
                     deps_updated = True
+                    deps_changed_files.append(rel_posix)
             except PermissionError:
                 failed_files.append(rel_posix)
 
@@ -858,10 +969,14 @@ def apply_upstream_update(
         "branch": branch_name,
         "remote": remote,
         "updated_count": len(updated_files),
+        "unchanged_count": unchanged_count,
         "skipped_count": len(skipped_files),
+        "updated_files": updated_files[:30],
         "failed_files": failed_files,
         "extension_updated": extension_updated,
+        "extension_changed_files": extension_changed_files,
         "deps_updated": deps_updated,
+        "deps_changed_files": deps_changed_files,
     }
 
 

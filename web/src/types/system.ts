@@ -111,9 +111,14 @@ export interface SystemUpdateApplyResponse {
   branch: string
   remote?: RemoteVersionInfo
   updated_count: number
+  unchanged_count?: number
   skipped_count: number
+  updated_files?: string[]
   failed_files: string[]
   extension_updated: boolean
+  extension_changed_files?: string[]
   deps_updated: boolean
+  deps_changed_files?: string[]
+  restarting?: boolean
   error?: string
 }

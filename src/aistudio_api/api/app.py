@@ -947,7 +947,7 @@ def main():
     import uvicorn
 
     logger.info("启动服务: 监听端口=%d, 日志级别=%s", args.port, get_log_level())
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=args.port,
@@ -957,3 +957,7 @@ def main():
         proxy_headers=True,
         forwarded_allow_ips="*",
     )
+    server = uvicorn.Server(config)
+    runtime_state.uvicorn_server = server
+    runtime_state.listen_port = args.port
+    server.run()

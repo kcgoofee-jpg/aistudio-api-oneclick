@@ -2562,9 +2562,124 @@ async def check_system_update(fast: bool = False) -> dict[str, object]:
     return result
 
 
+def _spawn_restart_helper(*, old_pid: int, project_root: Any, port: int) -> bool:
+    """拉起独立脱离父进程的重启接力脚本：等旧进程释放端口后拉起新版网关。"""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(project_root)
+    main_py = root / "main.py"
+    if not main_py.is_file():
+        return False
+
+    helper_code = (
+        "import os, socket, subprocess, sys, time\n"
+        "old_pid, root, port = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])\n"
+        "def port_open(p):\n"
+        "    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:\n"
+        "        s.settimeout(0.3)\n"
+        "        return s.connect_ex(('127.0.0.1', p)) == 0\n"
+        "def pid_alive(pid):\n"
+        "    if os.name == 'nt':\n"
+        "        import ctypes\n"
+        "        h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)\n"
+        "        if not h:\n"
+        "            return False\n"
+        "        res = ctypes.windll.kernel32.WaitForSingleObject(h, 0)\n"
+        "        ctypes.windll.kernel32.CloseHandle(h)\n"
+        "        return res == 0x00000102\n"
+        "    try:\n"
+        "        os.kill(pid, 0)\n"
+        "        return True\n"
+        "    except OSError:\n"
+        "        return False\n"
+        "deadline = time.time() + 18.0\n"
+        "while time.time() < deadline:\n"
+        "    if not pid_alive(old_pid) and not port_open(port):\n"
+        "        break\n"
+        "    time.sleep(0.25)\n"
+        "time.sleep(0.3)\n"
+        "env = os.environ.copy()\n"
+        "src_path = os.path.join(root, 'src')\n"
+        "env['PYTHONPATH'] = src_path\n"
+        "cmd = [sys.executable, 'main.py', 'server', '--port', str(port)]\n"
+        "if os.name == 'nt':\n"
+        "    si = subprocess.STARTUPINFO()\n"
+        "    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW\n"
+        "    si.wShowWindow = 7\n"
+        "    flags = getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x10) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x200)\n"
+        "    subprocess.Popen(cmd, cwd=root, env=env, startupinfo=si, creationflags=flags)\n"
+        "else:\n"
+        "    subprocess.Popen(cmd, cwd=root, env=env, start_new_session=True)\n"
+    )
+
+    kwargs: dict[str, Any] = {
+        "cwd": str(root),
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    subprocess.Popen(
+        [sys.executable, "-c", helper_code, str(old_pid), str(root), str(port)],
+        **kwargs,
+    )
+    return True
+
+
+def _schedule_gateway_restart(
+    project_root: Any,
+    *,
+    port: int,
+    delay_seconds: float = 0.8,
+) -> bool:
+    """延迟触发优雅退出并由独立接力子进程拉起新版网关。"""
+    import asyncio
+    import os
+
+    from aistudio_api.api.state import runtime_state
+
+    server = getattr(runtime_state, "uvicorn_server", None)
+    if server is None or os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+
+    async def _do_restart() -> None:
+        await asyncio.sleep(delay_seconds)
+        logger.info("更新完成，正在自动重启网关服务（端口 %d）...", port)
+        try:
+            spawned = _spawn_restart_helper(
+                old_pid=os.getpid(), project_root=project_root, port=port
+            )
+        except Exception as exc:
+            logger.error("启动自动重启接力进程失败: %s", exc)
+            return
+        if not spawned:
+            logger.warning("未找到 main.py，跳过自动重启")
+            return
+        # 通知 uvicorn 走完整优雅关闭（停止 WAA 签名器、清理后台任务、释放端口）
+        try:
+            server.should_exit = True
+        except Exception:
+            pass
+        # 兜底：若优雅退出超时，强制退出让接力进程拉起新版
+        await asyncio.sleep(6.0)
+        os._exit(0)
+
+    asyncio.create_task(_do_restart())
+    return True
+
+
 @protected_router.post("/system/update/apply")
-async def apply_system_update() -> dict[str, object]:
-    """从上游仓库下载最新压缩包并安全覆盖更新（保留 data/、config.yaml、.venv/）。"""
+async def apply_system_update(auto_restart: bool = True) -> dict[str, object]:
+    """从上游仓库下载最新压缩包并安全覆盖更新（保留 data/、config.yaml、.venv/），完成后自动重启服务。"""
     import asyncio
 
     from aistudio_api.config import settings
@@ -2596,10 +2711,22 @@ async def apply_system_update() -> dict[str, object]:
         raise HTTPException(502, detail="执行更新返回格式异常")
     if not result.get("ok"):
         raise HTTPException(502, detail=str(result.get("error") or "执行更新失败"))
+
+    restarting = False
+    if auto_restart:
+        from aistudio_api.api.state import runtime_state
+
+        listen_port = getattr(runtime_state, "listen_port", None) or settings.port
+        restarting = _schedule_gateway_restart(project_root, port=int(listen_port))
+
+    result["restarting"] = restarting
     logger.info(
-        "Web 控制台更新完成: updated=%s, skipped=%s, failed=%s",
+        "Web 控制台更新完成: updated=%s, unchanged=%s, skipped=%s, ext=%s, deps=%s, restarting=%s",
         result.get("updated_count"),
+        result.get("unchanged_count"),
         result.get("skipped_count"),
-        len(result.get("failed_files") or []),
+        result.get("extension_updated"),
+        result.get("deps_updated"),
+        restarting,
     )
     return result

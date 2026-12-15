@@ -383,9 +383,27 @@ async def test_system_update_check_and_apply_endpoints(
         assert r_full.status_code == 200
         assert captured["check_args"]["include_files"] is True  # type: ignore[index]
 
+        restart_calls: list[dict[str, object]] = []
+
+        def _fake_schedule_restart(project_root, *, port: int, delay_seconds: float = 0.8) -> bool:
+            restart_calls.append({"root": project_root, "port": port, "delay": delay_seconds})
+            return True
+
+        monkeypatch.setattr(
+            "aistudio_api.api.routes_system._schedule_gateway_restart",
+            _fake_schedule_restart,
+        )
+
         r_apply = await client.post("/system/update/apply")
         assert r_apply.status_code == 200
         assert r_apply.json()["updated_count"] == 5
+        assert r_apply.json()["restarting"] is True
+        assert len(restart_calls) == 1
+
+        r_apply_no_restart = await client.post("/system/update/apply?auto_restart=false")
+        assert r_apply_no_restart.status_code == 200
+        assert r_apply_no_restart.json()["restarting"] is False
+        assert len(restart_calls) == 1
 
 
 

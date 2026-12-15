@@ -46,6 +46,8 @@ class RuntimeState:
     )
     _last_saved_time: float = field(default=0.0, repr=False)
     _save_task: object | None = field(default=None, repr=False)
+    uvicorn_server: object | None = field(default=None, repr=False)
+    listen_port: int | None = None
 
     def __post_init__(self) -> None:
         self.load_stats()

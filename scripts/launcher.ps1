@@ -448,15 +448,19 @@ function Invoke-CheckAndUpdate {
             return
         }
 
-        Write-Tag "OK" ("更新完成！共更新 {0} 个文件，已自动保留 {1} 项本地数据/配置（版本: {2}）" -f $applyRes.updated_count, $applyRes.skipped_count, $applyRes.remote.short_sha) Green
+        $unchangedCount = if ($null -ne $applyRes.unchanged_count) { $applyRes.unchanged_count } else { 0 }
+        Write-Tag "OK" ("更新完成！本次实际更新 {0} 个文件（跳过 {1} 个未改动文件，保留 {2} 项本地数据/配置，版本: {3}）" -f $applyRes.updated_count, $unchangedCount, $applyRes.skipped_count, $applyRes.remote.short_sha) Green
         if ($applyRes.failed_files -and @($applyRes.failed_files).Count -gt 0) {
             Write-Tag "!!" ("以下文件被其他进程占用未能替换，可关闭相关进程后重试: {0}" -f (@($applyRes.failed_files) -join ", ")) Yellow
         }
         if ($applyRes.extension_updated) {
-            Write-Tag "提示" "检测到浏览器扩展文件有更新，请在 Edge/Chrome/Firefox 扩展页重新加载新版扩展。" Yellow
+            $extChanged = if ($applyRes.extension_changed_files -and @($applyRes.extension_changed_files).Count -gt 0) {
+                "（" + ((@($applyRes.extension_changed_files) | Select-Object -First 5) -join ", ") + "）"
+            } else { "" }
+            Write-Tag "提示" "检测到浏览器扩展文件有实际变动$extChanged，请在 Edge/Chrome/Firefox 扩展页点击刷新扩展。" Yellow
         }
         if ($applyRes.deps_updated) {
-            Write-Tag "提示" "检测到依赖清单有变化，如启动时报缺包可运行一次 install.bat 补齐依赖。" Yellow
+            Write-Tag "提示" "检测到 Python 依赖清单有实际变化，如启动时报缺包可运行一次 install.bat 补齐依赖。" Yellow
         }
 
         # 清空缓存并刷新，让菜单中的 (new) 标志立即消失
@@ -467,8 +471,12 @@ function Invoke-CheckAndUpdate {
         Write-Tag "!!" "更新过程发生异常: $_" Red
     }
 
-    Write-Tag ".." "正在重启网关服务使更新生效..." Yellow
-    Start-GatewayProcess -ForceRestart | Out-Null
+    Write-Tag ".." "正在自动重启网关服务使新版代码生效..." Yellow
+    if (Start-GatewayProcess -ForceRestart) {
+        Write-Tag "OK" "网关服务已自动重启并恢复运行: $PanelUrl" Green
+    } else {
+        Write-Tag "!!" "自动重启网关失败，请尝试菜单 9 手动重启或查看 data\gateway.log。" Red
+    }
 }
 
 function Get-LatestCodeTimestamp {
