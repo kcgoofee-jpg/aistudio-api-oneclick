@@ -2489,3 +2489,117 @@ async def pool_network_info(request: Request) -> dict[str, object]:
             f"-Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow -Profile Private"
         ),
     }
+
+
+_UPDATE_APPLY_LOCK: Any = None
+
+
+def _get_update_apply_lock() -> Any:
+    import asyncio
+
+    global _UPDATE_APPLY_LOCK
+    if _UPDATE_APPLY_LOCK is None:
+        _UPDATE_APPLY_LOCK = asyncio.Lock()
+    return _UPDATE_APPLY_LOCK
+
+
+def _load_updater_module() -> tuple[Any, Any]:
+    """动态加载项目根目录下的 scripts/updater.py（与启动菜单 10 复用同一套更新逻辑）。"""
+    import importlib.util
+    from pathlib import Path
+
+    project_root = Path(__file__).resolve().parents[3]
+    updater_path = project_root / "scripts" / "updater.py"
+    if not updater_path.is_file():
+        raise FileNotFoundError(f"未找到更新脚本: {updater_path}")
+    spec = importlib.util.spec_from_file_location("aistudio_updater", updater_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载更新脚本: {updater_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, project_root
+
+
+def _call_updater_fn(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """兼容不同版本的 updater.py 函数签名（热更新覆盖磁盘后未重启时也不会因多传参数报 500）。"""
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+        has_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if not has_varkw:
+            kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        pass
+    return fn(*args, **kwargs)
+
+
+@protected_router.get("/system/update/check")
+async def check_system_update(fast: bool = False) -> dict[str, object]:
+    """检查上游 GitHub 仓库是否有新版本，返回本地/上游版本号、更新记录与变更文件列表。"""
+    import asyncio
+
+    from aistudio_api.config import settings
+
+    try:
+        updater, project_root = _load_updater_module()
+    except Exception as exc:
+        raise HTTPException(500, detail=f"加载更新模块失败: {exc}") from exc
+
+    proxy_url = settings.proxy_url or ""
+    result = await asyncio.to_thread(
+        _call_updater_fn,
+        updater.check_upstream_update,
+        project_root,
+        timeout=8.0,
+        include_files=not fast,
+        proxy_url=proxy_url,
+    )
+    if not isinstance(result, dict):
+        raise HTTPException(502, detail="检查更新返回格式异常")
+    return result
+
+
+@protected_router.post("/system/update/apply")
+async def apply_system_update() -> dict[str, object]:
+    """从上游仓库下载最新压缩包并安全覆盖更新（保留 data/、config.yaml、.venv/）。"""
+    import asyncio
+
+    from aistudio_api.config import settings
+
+    lock = _get_update_apply_lock()
+    if lock.locked():
+        raise HTTPException(409, detail="正在执行更新，请稍候完成后再试")
+
+    try:
+        updater, project_root = _load_updater_module()
+    except Exception as exc:
+        raise HTTPException(500, detail=f"加载更新模块失败: {exc}") from exc
+
+    proxy_url = settings.proxy_url or ""
+    async with lock:
+        logger.info("收到 Web 控制台在线更新请求，开始拉取上游更新包...")
+        try:
+            result = await asyncio.to_thread(
+                _call_updater_fn,
+                updater.apply_upstream_update,
+                project_root,
+                proxy_url=proxy_url,
+            )
+        except Exception as exc:
+            logger.warning("Web 控制台执行更新失败: %s", exc)
+            raise HTTPException(502, detail=f"执行更新失败: {exc}") from exc
+
+    if not isinstance(result, dict):
+        raise HTTPException(502, detail="执行更新返回格式异常")
+    if not result.get("ok"):
+        raise HTTPException(502, detail=str(result.get("error") or "执行更新失败"))
+    logger.info(
+        "Web 控制台更新完成: updated=%s, skipped=%s, failed=%s",
+        result.get("updated_count"),
+        result.get("skipped_count"),
+        len(result.get("failed_files") or []),
+    )
+    return result

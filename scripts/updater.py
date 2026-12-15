@@ -152,6 +152,33 @@ def _format_local_time(iso_str: str | None) -> str:
     return datetime.fromtimestamp(ts).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def read_app_version_metadata(root: Path) -> tuple[str, str]:
+    """Read semantic app version from pyproject.toml and build summary from VERSION.txt."""
+    app_version = ""
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            txt = pyproject.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'^\s*version\s*=\s*["\']([^"\']+)["\']', txt, re.M)
+            if m:
+                app_version = m.group(1).strip()
+        except Exception:
+            pass
+
+    version_summary = ""
+    ver_path = root / "VERSION.txt"
+    if ver_path.is_file():
+        try:
+            txt = ver_path.read_text(encoding="utf-8", errors="replace")
+            m_inc = re.search(r"(?:包含|说明|summary)\s*[:：]\s*(.+)", txt, re.I)
+            if m_inc:
+                version_summary = m_inc.group(1).strip()
+        except Exception:
+            pass
+
+    return app_version or "0.1.0", version_summary
+
+
 def read_local_version_info(root: Path) -> dict[str, Any]:
     """Read local commit SHA and build timestamp from .git, update_state.json, or VERSION.txt.
 
@@ -159,7 +186,10 @@ def read_local_version_info(root: Path) -> dict[str, Any]:
     and later updated via menu item 10's zip overlay, which intentionally preserves ``.git``),
     pick whichever record is newer so applied updates are never shadowed by a stale ``.git`` HEAD.
     """
+    app_version, version_summary = read_app_version_metadata(root)
     info: dict[str, Any] = {
+        "app_version": app_version,
+        "version_summary": version_summary,
         "commit_sha": "",
         "short_sha": "",
         "updated_at": "",
@@ -184,6 +214,8 @@ def read_local_version_info(root: Path) -> dict[str, Any]:
             ).strip()
             if sha:
                 git_info = {
+                    "app_version": app_version,
+                    "version_summary": version_summary,
                     "commit_sha": sha.lower(),
                     "short_sha": sha[:7].lower(),
                     "updated_at": _format_local_time(dt),
@@ -206,6 +238,8 @@ def read_local_version_info(root: Path) -> dict[str, Any]:
                 ts_candidates = [t for t in (commit_ts, applied_ts) if t is not None]
                 state_effective_ts = max(ts_candidates) if ts_candidates else None
                 state_info = {
+                    "app_version": app_version,
+                    "version_summary": version_summary,
                     "commit_sha": sha,
                     "short_sha": sha[:7],
                     "updated_at": str(data.get("commit_date_local") or data.get("applied_at") or ""),
@@ -273,24 +307,30 @@ def read_local_version_info(root: Path) -> dict[str, Any]:
     return info
 
 
-def _build_opener() -> urllib.request.OpenerDirector:
-    proxy_url = (
-        os.getenv("AISTUDIO_PROXY")
-        or os.getenv("HTTPS_PROXY")
-        or os.getenv("https_proxy")
-        or os.getenv("HTTP_PROXY")
-        or os.getenv("http_proxy")
-        or ""
+def _build_opener(proxy_url: str | None = None) -> urllib.request.OpenerDirector:
+    resolved_proxy = (
+        proxy_url
+        if proxy_url is not None
+        else (
+            os.getenv("AISTUDIO_PROXY")
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("https_proxy")
+            or os.getenv("HTTP_PROXY")
+            or os.getenv("http_proxy")
+            or ""
+        )
     ).strip()
-    if proxy_url:
+    if resolved_proxy:
         return urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+            urllib.request.ProxyHandler({"http": resolved_proxy, "https": resolved_proxy})
         )
     return urllib.request.build_opener()
 
 
-def _http_get_json(url: str, *, timeout: float = 8.0) -> Any:
-    opener = _build_opener()
+def _http_get_json(
+    url: str, *, timeout: float = 8.0, proxy_url: str | None = None
+) -> Any:
+    opener = _build_opener(proxy_url)
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/vnd.github+json",
@@ -304,8 +344,10 @@ def _http_get_json(url: str, *, timeout: float = 8.0) -> Any:
         return json.loads(raw)
 
 
-def _http_get_text(url: str, *, timeout: float = 8.0) -> str:
-    opener = _build_opener()
+def _http_get_text(
+    url: str, *, timeout: float = 8.0, proxy_url: str | None = None
+) -> str:
+    opener = _build_opener(proxy_url)
     req = urllib.request.Request(
         url,
         headers={
@@ -375,7 +417,11 @@ def _parse_github_commits_atom(xml_text: str, *, limit: int = 10) -> list[dict[s
 
 
 def _fetch_commits_via_atom(
-    repo_name: str, branch_name: str, *, timeout: float = 8.0
+    repo_name: str,
+    branch_name: str,
+    *,
+    timeout: float = 8.0,
+    proxy_url: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch commit list from github.com Atom feed (no 60/hr api.github.com rate limit)."""
     raw_url = f"https://github.com/{repo_name}/commits/{branch_name}.atom"
@@ -383,7 +429,11 @@ def _fetch_commits_via_atom(
     for prefix in GITHUB_MIRRORS:
         target = f"{prefix}{raw_url}" if prefix else raw_url
         try:
-            xml_text = _http_get_text(target, timeout=timeout)
+            xml_text = (
+                _http_get_text(target, timeout=timeout, proxy_url=proxy_url)
+                if proxy_url is not None
+                else _http_get_text(target, timeout=timeout)
+            )
             parsed = _parse_github_commits_atom(xml_text, limit=10)
             if parsed:
                 return parsed
@@ -424,8 +474,10 @@ def _fetch_head_via_git_ls_remote(
     return []
 
 
-def _http_download_bytes(url: str, *, timeout: float = 60.0) -> bytes:
-    opener = _build_opener()
+def _http_download_bytes(
+    url: str, *, timeout: float = 60.0, proxy_url: str | None = None
+) -> bytes:
+    opener = _build_opener(proxy_url)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with opener.open(req, timeout=timeout) as resp:
         return resp.read()
@@ -438,18 +490,24 @@ def check_upstream_update(
     branch: str | None = None,
     timeout: float = 6.0,
     include_files: bool = True,
+    proxy_url: str | None = None,
 ) -> dict[str, Any]:
     """Check upstream GitHub repository for newer commits and summarize changes."""
     repo_name, branch_name = _detect_repo_and_branch(root, repo, branch)
     local = read_local_version_info(root)
+    app_version = str(local.get("app_version") or "0.1.0")
+    version_summary = str(local.get("version_summary") or "")
+    repo_url = f"https://github.com/{repo_name}/commits/{branch_name}"
 
     api_ok = False
     commits_raw: Any = None
     last_err: Exception | None = None
     try:
-        commits_raw = _http_get_json(
-            f"https://api.github.com/repos/{repo_name}/commits?sha={branch_name}&per_page=10",
-            timeout=timeout,
+        commits_url = f"https://api.github.com/repos/{repo_name}/commits?sha={branch_name}&per_page=10"
+        commits_raw = (
+            _http_get_json(commits_url, timeout=timeout, proxy_url=proxy_url)
+            if proxy_url is not None
+            else _http_get_json(commits_url, timeout=timeout)
         )
         api_ok = isinstance(commits_raw, list) and bool(commits_raw)
     except Exception as exc:
@@ -458,8 +516,12 @@ def check_upstream_update(
     # GitHub API 触发 403 rate limit 或网络失败时，自动切换至无 API 限额的 Atom 订阅源（含镜像兜底）
     if not api_ok:
         try:
-            commits_raw = _fetch_commits_via_atom(
-                repo_name, branch_name, timeout=timeout
+            commits_raw = (
+                _fetch_commits_via_atom(
+                    repo_name, branch_name, timeout=timeout, proxy_url=proxy_url
+                )
+                if proxy_url is not None
+                else _fetch_commits_via_atom(repo_name, branch_name, timeout=timeout)
             )
         except Exception as atom_exc:
             try:
@@ -473,8 +535,11 @@ def check_upstream_update(
                 return {
                     "ok": False,
                     "has_update": False,
+                    "app_version": app_version,
+                    "version_summary": version_summary,
                     "repo": repo_name,
                     "branch": branch_name,
+                    "repo_url": repo_url,
                     "local": local,
                     "error": f"无法连接上游仓库 ({repo_name}): {detail}",
                 }
@@ -483,8 +548,11 @@ def check_upstream_update(
         return {
             "ok": False,
             "has_update": False,
+            "app_version": app_version,
+            "version_summary": version_summary,
             "repo": repo_name,
             "branch": branch_name,
+            "repo_url": repo_url,
             "local": local,
             "error": "上游仓库未返回有效提交记录",
         }
@@ -569,15 +637,19 @@ def check_upstream_update(
     if include_files and api_ok and remote_sha:
         try:
             if local_sha and has_update:
-                cmp_data = _http_get_json(
-                    f"https://api.github.com/repos/{repo_name}/compare/{local_sha}...{remote_sha}",
-                    timeout=timeout,
+                cmp_url = f"https://api.github.com/repos/{repo_name}/compare/{local_sha}...{remote_sha}"
+                cmp_data = (
+                    _http_get_json(cmp_url, timeout=timeout, proxy_url=proxy_url)
+                    if proxy_url is not None
+                    else _http_get_json(cmp_url, timeout=timeout)
                 )
                 raw_files = cmp_data.get("files") if isinstance(cmp_data, dict) else []
             else:
-                detail = _http_get_json(
-                    f"https://api.github.com/repos/{repo_name}/commits/{remote_sha}",
-                    timeout=timeout,
+                det_url = f"https://api.github.com/repos/{repo_name}/commits/{remote_sha}"
+                detail = (
+                    _http_get_json(det_url, timeout=timeout, proxy_url=proxy_url)
+                    if proxy_url is not None
+                    else _http_get_json(det_url, timeout=timeout)
                 )
                 raw_files = detail.get("files") if isinstance(detail, dict) else []
             if isinstance(raw_files, list):
@@ -592,11 +664,31 @@ def check_upstream_update(
         except Exception:
             pass
 
+    recent_commits: list[dict[str, str]] = []
+    for item in commits_raw[:8]:
+        c_obj = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+        c_committer = (
+            c_obj.get("committer") if isinstance(c_obj.get("committer"), dict) else {}
+        )
+        c_dt = str(c_committer.get("date") or "")
+        c_sha = str(item.get("sha") or "")
+        if c_sha:
+            recent_commits.append(
+                {
+                    "sha": c_sha[:7],
+                    "date": _format_local_time(c_dt),
+                    "message": str(c_obj.get("message") or "").strip(),
+                }
+            )
+
     return {
         "ok": True,
         "has_update": has_update,
+        "app_version": app_version,
+        "version_summary": version_summary,
         "repo": repo_name,
         "branch": branch_name,
+        "repo_url": repo_url,
         "local": local,
         "remote": {
             "commit_sha": remote_sha,
@@ -606,6 +698,7 @@ def check_upstream_update(
             "message": remote_msg_full,
         },
         "commits": pending_commits,
+        "recent_commits": recent_commits,
         "changed_files": changed_files,
     }
 
@@ -623,6 +716,7 @@ def _download_archive(
     *,
     commit_sha: str = "",
     timeout: float = 90.0,
+    proxy_url: str | None = None,
 ) -> bytes:
     base_urls: list[str] = []
     sha = commit_sha.strip()
@@ -641,7 +735,11 @@ def _download_archive(
                 continue
             url = f"{mirror}{base_url}"
             try:
-                data = _http_download_bytes(url, timeout=timeout)
+                data = (
+                    _http_download_bytes(url, timeout=timeout, proxy_url=proxy_url)
+                    if proxy_url is not None
+                    else _http_download_bytes(url, timeout=timeout)
+                )
                 if data and data[:2] == b"PK":
                     return data
                 errors.append(f"{url}: 响应不是有效的 ZIP 包")
@@ -675,6 +773,7 @@ def apply_upstream_update(
     branch: str | None = None,
     archive_bytes: bytes | None = None,
     remote_override: dict[str, Any] | None = None,
+    proxy_url: str | None = None,
 ) -> dict[str, Any]:
     """Download and safely overlay upstream files onto ``root`` while preserving user data."""
     repo_name, branch_name = _detect_repo_and_branch(root, repo, branch)
@@ -683,7 +782,12 @@ def apply_upstream_update(
         remote = dict(remote_override)
     else:
         check = check_upstream_update(
-            root, repo=repo_name, branch=branch_name, timeout=10.0, include_files=False
+            root,
+            repo=repo_name,
+            branch=branch_name,
+            timeout=10.0,
+            include_files=False,
+            proxy_url=proxy_url,
         )
         if not check.get("ok"):
             return {"ok": False, "error": check.get("error") or "检查上游更新失败"}
@@ -696,6 +800,7 @@ def apply_upstream_update(
             repo_name,
             branch_name,
             commit_sha=str(remote.get("commit_sha") or ""),
+            proxy_url=proxy_url,
         )
     )
 

@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { LayoutDashboard, Users, Sliders, Key, LogOut, KeyRound, Terminal } from 'lucide-vue-next'
+import { LayoutDashboard, Users, Sliders, Key, LogOut, KeyRound, Terminal, ArrowUpCircle } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth.ts'
 import { useRouter, useRoute } from 'vue-router'
 import { useSystemHealth } from '@/composables/useSystemHealth.ts'
 
 defineProps<{
   open: boolean
+  versionLabel?: string
+  hasUpdate?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:open': [val: boolean]
   openTokenModal: []
+  openUpdateModal: []
 }>()
 
 const authStore = useAuthStore()
@@ -108,6 +111,27 @@ function handleLogout() {
 
     <!-- Footer Status / Action -->
     <div class="p-3 border-t border-gray-100 flex flex-col gap-2">
+      <button
+        type="button"
+        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        @click="emit('openUpdateModal'); emit('update:open', false)"
+      >
+        <div class="flex items-center gap-2 min-w-0">
+          <ArrowUpCircle
+            class="w-4 h-4 shrink-0"
+            :class="hasUpdate ? 'text-amber-500' : 'text-slate-400'"
+          />
+          <span class="truncate">{{ versionLabel || '检查版本更新' }}</span>
+        </div>
+        <span
+          v-if="hasUpdate"
+          class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold leading-none text-white shrink-0"
+        >
+          NEW
+        </span>
+        <span v-else class="text-[10px] text-slate-400 font-mono shrink-0">更新</span>
+      </button>
+
       <button
         v-if="authStore.authEnabled"
         type="button"

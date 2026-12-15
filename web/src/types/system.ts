@@ -59,3 +59,61 @@ export interface CreateApiKeyRequest {
 export interface UpdateApiKeyRequest {
   name: string
 }
+
+export interface LocalVersionInfo {
+  app_version?: string
+  version_summary?: string
+  commit_sha: string
+  short_sha: string
+  updated_at: string
+  updated_ts?: number | null
+  source: string
+}
+
+export interface RemoteVersionInfo {
+  commit_sha: string
+  short_sha: string
+  date_iso: string
+  date_local: string
+  message: string
+}
+
+export interface UpdateCommitItem {
+  sha: string
+  date: string
+  message: string
+}
+
+export interface UpdateChangedFileItem {
+  status: string
+  filename: string
+}
+
+export interface SystemUpdateCheckResponse {
+  ok: boolean
+  has_update: boolean
+  app_version?: string
+  version_summary?: string
+  repo: string
+  branch: string
+  repo_url?: string
+  local: LocalVersionInfo
+  remote?: RemoteVersionInfo
+  commits?: UpdateCommitItem[]
+  recent_commits?: UpdateCommitItem[]
+  changed_files?: UpdateChangedFileItem[]
+  error?: string
+}
+
+export interface SystemUpdateApplyResponse {
+  ok: boolean
+  repo: string
+  branch: string
+  remote?: RemoteVersionInfo
+  updated_count: number
+  skipped_count: number
+  failed_files: string[]
+  extension_updated: boolean
+  deps_updated: boolean
+  error?: string
+}

@@ -1,0 +1,380 @@
+<script setup lang="ts">
+import { ref, computed, watch } from 'vue'
+import {
+  RefreshCw,
+  Download,
+  ExternalLink,
+  CheckCircle2,
+  AlertCircle,
+  Sparkles,
+  FileCode2,
+  ChevronDown,
+  ChevronUp,
+  GitCommitHorizontal,
+} from 'lucide-vue-next'
+import Modal from '@/components/ui/Modal.vue'
+import Button from '@/components/ui/Button.vue'
+import { systemApi } from '@/api/system.ts'
+import { useToastStore } from '@/stores/toast.ts'
+import type { SystemUpdateCheckResponse, SystemUpdateApplyResponse } from '@/types'
+
+const props = defineProps<{
+  modelValue: boolean
+  initialData?: SystemUpdateCheckResponse | null
+}>()
+
+const emit = defineEmits<{
+  'update:modelValue': [value: boolean]
+  checked: [data: SystemUpdateCheckResponse]
+}>()
+
+const toast = useToastStore()
+const loading = ref(false)
+const applying = ref(false)
+const showFiles = ref(false)
+const errorMsg = ref('')
+const data = ref<SystemUpdateCheckResponse | null>(props.initialData ?? null)
+const applyResult = ref<SystemUpdateApplyResponse | null>(null)
+
+const appVersionLabel = computed(() => {
+  const v = data.value?.app_version || data.value?.local?.app_version || '0.1.0'
+  return v.startsWith('v') ? v : `v${v}`
+})
+
+const localVersionTag = computed(() => {
+  const sha = data.value?.local?.short_sha
+  return sha ? `${appVersionLabel.value} (${sha})` : appVersionLabel.value
+})
+
+const remoteVersionTag = computed(() => {
+  const sha = data.value?.remote?.short_sha
+  return sha ? `${appVersionLabel.value} (${sha})` : '--'
+})
+
+const displayCommits = computed(() => {
+  if (!data.value) return []
+  if (data.value.has_update && data.value.commits && data.value.commits.length > 0) {
+    return data.value.commits
+  }
+  return data.value.recent_commits ?? data.value.commits ?? []
+})
+
+const repoUrl = computed(() => {
+  if (data.value?.repo_url) return data.value.repo_url
+  if (data.value?.repo && data.value?.branch) {
+    return `https://github.com/${data.value.repo}/commits/${data.value.branch}`
+  }
+  return 'https://github.com/sitingge/aistudio-api-oneclick/commits/save'
+})
+
+function sourceLabel(source?: string): string {
+  switch (source) {
+    case 'git':
+      return 'Git 仓库'
+    case 'update_state':
+      return '在线更新记录'
+    case 'version_txt':
+      return 'VERSION.txt'
+    case 'file_mtime':
+      return '本地代码时间'
+    default:
+      return '本地包'
+  }
+}
+
+function fileStatusMeta(status: string): { label: string; cls: string } {
+  switch (status) {
+    case 'added':
+      return {
+        label: '新增',
+        cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+      }
+    case 'removed':
+      return {
+        label: '删除',
+        cls: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
+      }
+    case 'renamed':
+      return {
+        label: '重命名',
+        cls: 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+      }
+    default:
+      return {
+        label: '修改',
+        cls: 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300',
+      }
+  }
+}
+
+async function runCheck() {
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    const res = await systemApi.checkUpdate(false)
+    data.value = res
+    emit('checked', res)
+    if (!res.ok) {
+      errorMsg.value = res.error || '无法连接上游仓库检查更新'
+    }
+  } catch (err: unknown) {
+    errorMsg.value = err instanceof Error ? err.message : '检查更新失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleApplyUpdate() {
+  if (applying.value) return
+  applying.value = true
+  applyResult.value = null
+  try {
+    const res = await systemApi.applyUpdate()
+    applyResult.value = res
+    toast.success(`已拉取并更新 ${res.updated_count} 个文件，重启服务后生效`)
+    await runCheck()
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '拉取更新失败'
+    toast.error(msg)
+  } finally {
+    applying.value = false
+  }
+}
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) {
+      applyResult.value = null
+      showFiles.value = false
+      if (props.initialData && !data.value) {
+        data.value = props.initialData
+      }
+      void runCheck()
+    }
+  },
+)
+</script>
+
+<template>
+  <Modal
+    :model-value="modelValue"
+    title="检查版本更新"
+    max-width="2xl"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <div class="space-y-4 text-sm">
+      <!-- 顶部状态横幅 -->
+      <div
+        v-if="loading && !data"
+        class="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-4 py-3 text-slate-600 dark:text-slate-300"
+      >
+        <RefreshCw class="w-4 h-4 animate-spin text-brand-600 dark:text-brand-400 shrink-0" />
+        <span>正在连接上游仓库检查最新版本与更新记录...</span>
+      </div>
+
+      <div
+        v-else-if="errorMsg"
+        class="flex items-start gap-2.5 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-300"
+      >
+        <AlertCircle class="w-4 h-4 shrink-0 mt-0.5" />
+        <div class="space-y-1 min-w-0">
+          <div class="font-semibold">检查上游更新失败</div>
+          <div class="break-all opacity-90">{{ errorMsg }}</div>
+        </div>
+      </div>
+
+      <div
+        v-else-if="data?.ok"
+        :class="[
+          'flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3',
+          data.has_update
+            ? 'border-amber-300/80 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-500/10 text-amber-900 dark:text-amber-200'
+            : 'border-emerald-200/80 dark:border-emerald-500/40 bg-emerald-50/90 dark:bg-emerald-500/10 text-emerald-900 dark:text-emerald-200',
+        ]"
+      >
+        <div class="flex items-center gap-2.5">
+          <Sparkles v-if="data.has_update" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <CheckCircle2 v-else class="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <div>
+            <div class="font-semibold text-xs sm:text-sm">
+              {{ data.has_update ? '发现上游新版本，可立即拉取更新' : '当前已是最新版本' }}
+            </div>
+            <div class="text-[11px] opacity-80">
+              上游仓库：{{ data.repo }}（分支：{{ data.branch }}）
+            </div>
+          </div>
+        </div>
+        <span
+          v-if="loading"
+          class="inline-flex items-center gap-1 text-[11px] opacity-80"
+        >
+          <RefreshCw class="w-3 h-3 animate-spin" />
+          <span>刷新中...</span>
+        </span>
+      </div>
+
+      <!-- 版本号对比卡片 -->
+      <div v-if="data" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div class="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 p-3.5 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-slate-500 dark:text-slate-400 font-medium">当前本地版本</span>
+            <span class="rounded-md bg-slate-200/70 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+              {{ sourceLabel(data.local?.source) }}
+            </span>
+          </div>
+          <div class="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+            {{ localVersionTag }}
+          </div>
+          <div class="text-[11px] text-slate-500 dark:text-slate-400">
+            更新时间：{{ data.local?.updated_at || '未知' }}
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 p-3.5 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-slate-500 dark:text-slate-400 font-medium">上游最新版本</span>
+            <span
+              v-if="data.has_update"
+              class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
+            >
+              NEW
+            </span>
+            <span
+              v-else-if="data.ok"
+              class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold"
+            >
+              同步
+            </span>
+          </div>
+          <div class="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+            {{ remoteVersionTag }}
+          </div>
+          <div class="text-[11px] text-slate-500 dark:text-slate-400">
+            发布时间：{{ data.remote?.date_local || '未知' }}
+          </div>
+        </div>
+      </div>
+
+      <!-- 本地 VERSION.txt 说明 -->
+      <div
+        v-if="data?.version_summary"
+        class="rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-white dark:bg-slate-900/50 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed"
+      >
+        <span class="font-semibold text-slate-700 dark:text-slate-200">当前构建摘要：</span>
+        {{ data.version_summary }}
+      </div>
+
+      <!-- 在线更新成功后的提示 -->
+      <div
+        v-if="applyResult?.ok"
+        class="rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 p-3.5 text-xs text-emerald-900 dark:text-emerald-200 space-y-1.5"
+      >
+        <div class="font-semibold">
+          更新包已覆盖完成：共更新 {{ applyResult.updated_count }} 个文件（已保留 data / config.yaml / .venv 共 {{ applyResult.skipped_count }} 项）
+        </div>
+        <div>请重新启动网关服务（关闭窗口后重新双击 start.bat，或重启后端进程）使新版代码完全生效。</div>
+        <div v-if="applyResult.extension_updated" class="text-amber-700 dark:text-amber-300 font-medium">
+          提示：本次更新包含浏览器扩展变动，建议在浏览器扩展管理页点击刷新扩展。
+        </div>
+        <div v-if="applyResult.deps_updated" class="text-amber-700 dark:text-amber-300 font-medium">
+          提示：本次更新包含 Python 依赖调整，重启 start.bat 时会自动检查补齐。
+        </div>
+        <div v-if="applyResult.failed_files?.length" class="text-rose-700 dark:text-rose-300">
+          有 {{ applyResult.failed_files.length }} 个文件因占用未能覆盖（可关闭服务后使用启动菜单「10 检查更新」重试）：{{ applyResult.failed_files.join(', ') }}
+        </div>
+      </div>
+
+      <!-- 更新记录列表 -->
+      <div v-if="displayCommits.length > 0" class="space-y-2">
+        <div class="flex items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200">
+          <span class="inline-flex items-center gap-1.5">
+            <GitCommitHorizontal class="w-4 h-4 text-brand-600 dark:text-brand-400" />
+            <span>{{ data?.has_update ? `本次待更新内容（${displayCommits.length} 条提交）` : `最近上游更新记录（${displayCommits.length} 条）` }}</span>
+          </span>
+        </div>
+
+        <div class="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900/40">
+          <div
+            v-for="commit in displayCommits"
+            :key="commit.sha + commit.date"
+            class="px-3.5 py-2.5 space-y-1"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span class="font-mono font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-500/15 px-1.5 py-0.5 rounded">
+                {{ commit.sha }}
+              </span>
+              <span class="text-slate-400 dark:text-slate-500 font-mono">{{ commit.date || '' }}</span>
+            </div>
+            <div class="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+              {{ commit.message }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 变更文件明细（可展开） -->
+      <div v-if="data?.changed_files && data.changed_files.length > 0" class="space-y-1.5">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 cursor-pointer"
+          @click="showFiles = !showFiles"
+        >
+          <FileCode2 class="w-3.5 h-3.5" />
+          <span>涉及变更文件（{{ data.changed_files.length }} 个）</span>
+          <ChevronUp v-if="showFiles" class="w-3.5 h-3.5" />
+          <ChevronDown v-else class="w-3.5 h-3.5" />
+        </button>
+
+        <div
+          v-if="showFiles"
+          class="max-h-40 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40 p-2.5 space-y-1 text-[11px]"
+        >
+          <div
+            v-for="f in data.changed_files"
+            :key="f.filename"
+            class="flex items-center gap-2 font-mono"
+          >
+            <span
+              :class="['px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold shrink-0', fileStatusMeta(f.status).cls]"
+            >
+              {{ fileStatusMeta(f.status).label }}
+            </span>
+            <span class="text-slate-700 dark:text-slate-300 break-all">{{ f.filename }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <template #footer>
+      <div class="w-full flex flex-wrap items-center justify-between gap-2">
+        <a
+          :href="repoUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400"
+        >
+          <ExternalLink class="w-3.5 h-3.5" />
+          <span>查看 GitHub 提交记录</span>
+        </a>
+
+        <div class="flex items-center gap-2">
+          <Button variant="outline" size="sm" :loading="loading" @click="runCheck">
+            <RefreshCw class="w-3.5 h-3.5" />
+            <span>重新检查</span>
+          </Button>
+          <Button
+            v-if="data?.ok && data.has_update"
+            variant="primary"
+            size="sm"
+            :loading="applying"
+            @click="handleApplyUpdate"
+          >
+            <Download class="w-3.5 h-3.5" />
+            <span>立即拉取更新</span>
+          </Button>
+        </div>
+      </div>
+    </template>
+  </Modal>
+</template>

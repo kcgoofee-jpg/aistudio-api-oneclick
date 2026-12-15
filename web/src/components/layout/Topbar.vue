@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { Menu, Key, RefreshCw, ShieldAlert, ShieldCheck, Sun, Moon } from 'lucide-vue-next'
+import { Menu, Key, RefreshCw, ShieldAlert, ShieldCheck, Sun, Moon, ArrowUpCircle } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth.ts'
 import { useThemeStore } from '@/stores/theme.ts'
 
 defineProps<{
   title: string
   refreshing?: boolean
+  hasUpdate?: boolean
+  checkingUpdate?: boolean
 }>()
 
 const emit = defineEmits<{
   toggleSidebar: []
   openTokenModal: []
+  openUpdateModal: []
   refresh: []
 }>()
 
@@ -51,6 +54,34 @@ const themeStore = useThemeStore()
         <ShieldCheck class="w-3.5 h-3.5 text-emerald-600 shrink-0" />
         <span>鉴权已启用</span>
       </div>
+
+      <!-- 检查更新按钮 -->
+      <button
+        type="button"
+        :class="[
+          'relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-all cursor-pointer whitespace-nowrap',
+          hasUpdate
+            ? 'border-amber-400/90 dark:border-amber-500/60 bg-amber-50/90 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-100/90 dark:hover:bg-amber-500/25'
+            : 'border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-brand-300 dark:hover:border-brand-400/50 hover:text-brand-600 dark:hover:text-brand-300',
+        ]"
+        :title="hasUpdate ? '发现上游新版本，点击查看更新内容与版本号' : '检查版本更新与查看更新内容'"
+        @click="emit('openUpdateModal')"
+      >
+        <ArrowUpCircle
+          class="w-3.5 h-3.5 shrink-0"
+          :class="[
+            hasUpdate ? 'text-amber-600 dark:text-amber-400' : 'text-brand-600 dark:text-brand-400',
+            checkingUpdate ? 'animate-pulse' : '',
+          ]"
+        />
+        <span class="hidden sm:inline">检查更新</span>
+        <span
+          v-if="hasUpdate"
+          class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold leading-none text-white"
+        >
+          NEW
+        </span>
+      </button>
 
       <!-- 白天 / 夜间模式切换按钮 -->
       <button

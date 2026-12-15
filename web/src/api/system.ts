@@ -11,6 +11,8 @@ import type {
   UpdateLoggingConfigRequest,
   UpdateLoggingConfigResponse,
   HealthCheckResponse,
+  SystemUpdateCheckResponse,
+  SystemUpdateApplyResponse,
 } from '@/types'
 import type { SystemConfigDefaults } from '@/components/config/types.ts'
 
@@ -101,6 +103,17 @@ export const systemApi = {
     return request<ApiKeyItem>(`/api-keys/${encodeURIComponent(keyValue)}`, {
       method: 'PUT',
       body: JSON.stringify(req),
+    })
+  },
+
+  checkUpdate(fast = false): Promise<SystemUpdateCheckResponse> {
+    const qs = fast ? '?fast=true' : ''
+    return request<SystemUpdateCheckResponse>(`/system/update/check${qs}`)
+  },
+
+  applyUpdate(): Promise<SystemUpdateApplyResponse> {
+    return request<SystemUpdateApplyResponse>('/system/update/apply', {
+      method: 'POST',
     })
   },
 }

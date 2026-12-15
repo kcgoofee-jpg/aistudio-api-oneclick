@@ -313,3 +313,79 @@ async def test_pool_models_probe_uses_keyword_args_and_bounds_concurrency(
     assert any("1 个模型探活失败" in w for w in body["warnings"])
 
 
+@pytest.mark.asyncio
+async def test_system_update_check_and_apply_endpoints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Web 端检查更新与拉取更新接口应复用 updater 模块，且兼容旧版无 proxy_url 签名。"""
+    from types import SimpleNamespace
+
+    from aistudio_api.api.routes_system import _load_updater_module
+
+    loaded_mod, loaded_root = _load_updater_module()
+    assert hasattr(loaded_mod, "check_upstream_update")
+    assert (loaded_root / "scripts" / "updater.py").is_file()
+
+    captured: dict[str, object] = {}
+
+    def _fake_legacy_check(
+        root,
+        *,
+        timeout: float = 8.0,
+        include_files: bool = True,
+    ) -> dict[str, object]:
+        captured["check_args"] = {
+            "root": root,
+            "timeout": timeout,
+            "include_files": include_files,
+        }
+        return {
+            "ok": True,
+            "has_update": True,
+            "app_version": "0.1.0",
+            "repo": "sitingge/aistudio-api-oneclick",
+            "branch": "save",
+            "local": {"commit_sha": "1111111", "short_sha": "1111111", "updated_at": "", "source": "update_state"},
+            "remote": {"commit_sha": "2222222", "short_sha": "2222222", "date_iso": "", "date_local": "", "message": "feat: test"},
+            "commits": [{"sha": "2222222", "date": "", "message": "feat: test"}],
+            "changed_files": [{"status": "modified", "filename": "scripts/updater.py"}],
+        }
+
+    def _fake_apply(root, *, proxy_url: str | None = None) -> dict[str, object]:
+        captured["apply_args"] = {"root": root, "proxy_url": proxy_url}
+        return {
+            "ok": True,
+            "repo": "sitingge/aistudio-api-oneclick",
+            "branch": "save",
+            "updated_count": 5,
+            "skipped_count": 2,
+            "failed_files": [],
+            "extension_updated": False,
+            "deps_updated": False,
+        }
+
+    fake_mod = SimpleNamespace(
+        check_upstream_update=_fake_legacy_check,
+        apply_upstream_update=_fake_apply,
+    )
+    monkeypatch.setattr(
+        "aistudio_api.api.routes_system._load_updater_module",
+        lambda: (fake_mod, tmp_path),
+    )
+
+    async with _client() as client:
+        r_fast = await client.get("/system/update/check?fast=true")
+        assert r_fast.status_code == 200
+        assert r_fast.json()["remote"]["short_sha"] == "2222222"
+        assert captured["check_args"]["include_files"] is False  # type: ignore[index]
+
+        r_full = await client.get("/system/update/check")
+        assert r_full.status_code == 200
+        assert captured["check_args"]["include_files"] is True  # type: ignore[index]
+
+        r_apply = await client.post("/system/update/apply")
+        assert r_apply.status_code == 200
+        assert r_apply.json()["updated_count"] == 5
+
+
+
