@@ -668,6 +668,7 @@ def is_network_class_error(exc: Exception) -> bool:
 
 
 _LAST_BROWSER_REFRESH: dict[str, float] = {}
+_LAST_FORCE_TAB_RECOVERY: dict[str, float] = {}
 
 
 def _allow_browser_refresh(account_id: str, cooldown_seconds: float = 600.0) -> bool:
@@ -678,6 +679,19 @@ def _allow_browser_refresh(account_id: str, cooldown_seconds: float = 600.0) -> 
     if now - _LAST_BROWSER_REFRESH.get(account_id, 0.0) < cooldown_seconds:
         return False
     _LAST_BROWSER_REFRESH[account_id] = now
+    return True
+
+
+def _allow_force_tab_recovery(
+    session_key: str, cooldown_seconds: float = 900.0
+) -> bool:
+    """仅在 401/登录态失效且纯本地读不到新票时兜底刷新一次 PG 标签页；同浏览器会话 15 分钟内最多 1 次。"""
+    import time as _time
+
+    now = _time.time()
+    if now - _LAST_FORCE_TAB_RECOVERY.get(session_key, 0.0) < cooldown_seconds:
+        return False
+    _LAST_FORCE_TAB_RECOVERY[session_key] = now
     return True
 
 _LAST_401_REFRESH: dict[str, float] = {}
@@ -954,14 +968,58 @@ async def handle_attempt_exception(
                                 changed_cnt,
                             )
                             return True
-                        logger.warning(
-                            "账号 %s 扩展同步未获得新 Cookie（不再原地死循环重试）: ok=%s, changed=%d, needs_login=%s, error=%s",
-                            active_acc.id,
-                            br.get("ok"),
-                            changed_cnt,
-                            br.get("needs_login"),
-                            br.get("error"),
-                        )
+                        # 仅当扩展在线、浏览器核心登录态仍在、但本地短期滚动票据长时间未刷新导致 changed=0 时，
+                        # 才按严格低频冷却（同浏览器会话 15 分钟最多 1 次）通知真实浏览器刷新一次 PG 标签页续票。
+                        if (
+                            br.get("ok")
+                            and not br.get("needs_login")
+                            and changed_cnt == 0
+                            and _allow_force_tab_recovery(session_throttle_key)
+                        ):
+                            logger.info(
+                                "账号 %s 触发登录态失效且本地 Cookie 无变更，启动低频兜底：通知真实浏览器刷新一次 PG 标签页续票",
+                                active_acc.id,
+                            )
+                            tab_br = await extension_bridge.request_refresh(
+                                account_id=active_acc.id,
+                                force_tab=True,
+                                strict_account_binding=True,
+                                reason="401_tab_recovery",
+                                timeout=28.0,
+                            )
+                            tab_changed_cnt = int(
+                                tab_br.get("changed_count")
+                                if tab_br.get("changed_count") is not None
+                                else (tab_br.get("changed") or 0)
+                            )
+                            if (
+                                tab_br.get("ok")
+                                and not tab_br.get("needs_login")
+                                and tab_changed_cnt > 0
+                            ):
+                                logger.info(
+                                    "账号 %s 兜底刷新 PG 标签页成功（更新 %d 个账号），原地重试",
+                                    active_acc.id,
+                                    tab_changed_cnt,
+                                )
+                                return True
+                            logger.warning(
+                                "账号 %s 兜底刷新 PG 标签页未获得新 Cookie: ok=%s, changed=%d, needs_login=%s, error=%s",
+                                active_acc.id,
+                                tab_br.get("ok"),
+                                tab_changed_cnt,
+                                tab_br.get("needs_login"),
+                                tab_br.get("error"),
+                            )
+                        else:
+                            logger.warning(
+                                "账号 %s 扩展同步未获得新 Cookie（不再原地死循环重试）: ok=%s, changed=%d, needs_login=%s, error=%s",
+                                active_acc.id,
+                                br.get("ok"),
+                                changed_cnt,
+                                br.get("needs_login"),
+                                br.get("error"),
+                            )
                 else:
                     from aistudio_api.infrastructure.gateway.model_defaults import (
                         get_configured_cookie_keepalive,

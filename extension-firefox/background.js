@@ -13,7 +13,7 @@ const DEFAULT_BASE_URL = 'http://127.0.0.1:8080'
 const ALARM_SYNC = 'aistudio-pg-periodic-sync'
 const ALARM_KEEPALIVE = 'aistudio-pg-bridge-keepalive'
 const DEFAULT_INTERVAL_MINUTES = 30
-const EXTENSION_VERSION = '2.3.0'
+const EXTENSION_VERSION = '2.3.1'
 const PASSIVE_MIN_COOLDOWN_MS = 60_000
 
 let pollLoopRunning = false
@@ -23,6 +23,7 @@ let lastPassivePushAt = 0
 let lastPushedFingerprint = ''
 let skippedUnmatchedAnchor = ''
 let refreshingNow = false
+const silentTempTabIds = new Set()
 
 function detectBrowserHint() {
   const ua = (navigator.userAgent || '').toLowerCase()
@@ -544,24 +545,69 @@ async function performSilentPgRefresh({ forceTab = false, reason = 'refresh', re
   refreshingNow = true
   try {
     let tempTabId = null
+    let watchedTabId = null
     try {
-      const existingTabs = await chrome.tabs.query({ url: 'https://aistudio.google.com/*' })
+      // 仅在过期兜底（forceTab=true）时触发，全程不切页、不激活、不抢焦点（窗口最小化亦可静默执行）：
+      // 1. 优先查找已打开的 PG 标签页并原地后台 reload（多页时优先选非激活/非聚焦窗口中的 PG 页）；
+      // 2. 绝不调用 tabs.update({ active: true }) 或 windows.update({ focused: true })；
+      // 3. 若当前未打开任何 PG 标签页，才在后台创建临时非激活标签页（active: false），续票后立即关闭。
+      const existingTabs = await chrome.tabs
+        .query({ url: 'https://aistudio.google.com/*' })
+        .catch(() => [])
       if (existingTabs && existingTabs.length > 0) {
-        const targetTab = existingTabs[0]
-        await chrome.tabs.reload(targetTab.id)
-        await waitForTabComplete(targetTab.id, 18000)
+        let focusedWinId = null
+        if (chrome.windows?.getAll) {
+          const wins = await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
+          const focused = (wins || []).find((w) => w && w.focused && typeof w.id === 'number')
+          if (focused) focusedWinId = focused.id
+        }
+        // 优先挑非激活标签页或非聚焦/最小化窗口中的 PG 标签页，实在只有一个则直接原地刷新它（不切焦点）
+        const bgTab =
+          existingTabs.find(
+            (t) =>
+              t &&
+              typeof t.id === 'number' &&
+              (!t.active || (focusedWinId !== null && t.windowId !== focusedWinId)),
+          ) || existingTabs.find((t) => t && typeof t.id === 'number')
+        if (bgTab && typeof bgTab.id === 'number') {
+          watchedTabId = bgTab.id
+          silentTempTabIds.add(watchedTabId)
+          await chrome.tabs.reload(watchedTabId)
+          await waitForTabComplete(watchedTabId, 18000)
+          await sleep(2200)
+        }
       } else {
-        const created = await chrome.tabs.create({
+        const createOpts = {
           url: TARGET_PG_REFRESH_URL,
           active: false,
-        })
-        tempTabId = created.id
-        await waitForTabComplete(tempTabId, 18000)
+          pinned: false,
+        }
+        if (chrome.windows?.getAll) {
+          const wins = await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
+          if (!wins || wins.length === 0) {
+            return await pushCookiesToGateway(reason, requestId)
+          }
+          const bgWin = wins.find((w) => w && !w.focused && typeof w.id === 'number')
+          const targetWin = bgWin || wins.find((w) => w && typeof w.id === 'number')
+          if (targetWin && typeof targetWin.id === 'number') {
+            createOpts.windowId = targetWin.id
+          }
+        }
+        const created = await chrome.tabs.create(createOpts)
+        tempTabId = created?.id ?? null
+        if (tempTabId !== null) {
+          watchedTabId = tempTabId
+          silentTempTabIds.add(watchedTabId)
+          await waitForTabComplete(tempTabId, 18000)
+          await sleep(2200)
+        }
       }
-      await sleep(2200)
     } catch (err) {
-      console.warn('[pg-cookie-sync] 标签页刷新异常', err)
+      console.warn('[pg-cookie-sync] 后台标签页刷新异常', err)
     } finally {
+      if (watchedTabId !== null) {
+        silentTempTabIds.delete(watchedTabId)
+      }
       if (tempTabId !== null) {
         chrome.tabs.remove(tempTabId).catch(() => {})
       }
@@ -713,7 +759,8 @@ if (chrome.cookies?.onChanged) {
 }
 
 if (chrome.tabs?.onUpdated) {
-  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (silentTempTabIds.has(tabId)) return
     if (changeInfo.status !== 'complete') return
     const url = tab?.url || ''
     if (!url.startsWith('https://aistudio.google.com/')) return

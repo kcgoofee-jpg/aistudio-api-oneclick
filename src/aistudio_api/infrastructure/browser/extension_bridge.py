@@ -971,6 +971,7 @@ async def request_refresh(
     account_id: str | None = None,
     instance_id: str | None = None,
     force_tab: bool = False,
+    strict_account_binding: bool = False,
     mode: str = "update_only",
     name_prefix: str = "Google Account",
     group: str = "default",
@@ -1001,6 +1002,9 @@ async def request_refresh(
         }
 
     # 若指定了 instance_id，精准定向到对应浏览器；否则若指定了 account_id，匹配其所属 instance_id；否则广播全部在线实例
+    # 当开启 strict_account_binding（或对指定账号执行 force_tab=True 刷新标签页）时，
+    # 严禁回退广播给其他无关浏览器/配置文件，避免在未登录该账号的浏览器里误刷或触发重新登录。
+    enforce_owner_only = bool(strict_account_binding or (force_tab and account_id))
     target_instances = active_instances
     if instance_id:
         subset = [i for i in active_instances if i["instance_id"] == instance_id]
@@ -1013,16 +1017,38 @@ async def request_refresh(
             }
         target_instances = subset
     elif account_id:
+        from aistudio_api.api.state import runtime_state
+
         records = _load_instance_records()
+        acc_cookie_id: str | None = None
+        if runtime_state.account_service is not None:
+            acc_meta = runtime_state.account_service.get_account(account_id)
+            if acc_meta is not None and acc_meta.cookie_id:
+                acc_cookie_id = str(acc_meta.cookie_id)
         matched_iids = {
             iid
             for iid, rec in records.items()
-            if account_id in (rec.get("account_ids") or [])
+            if (account_id in (rec.get("account_ids") or []))
+            or (acc_cookie_id is not None and acc_cookie_id in (rec.get("cookie_ids") or []))
         }
-        if matched_iids:
-            subset = [i for i in active_instances if i["instance_id"] in matched_iids]
-            if subset:
-                target_instances = subset
+        subset = (
+            [i for i in active_instances if i["instance_id"] in matched_iids]
+            if matched_iids
+            else []
+        )
+        if subset:
+            target_instances = subset
+        elif enforce_owner_only:
+            return {
+                "ok": False,
+                "via": "owner_browser_offline",
+                "needs_login": False,
+                "error": (
+                    "该账号所属的浏览器当前未运行或未连接扩展，已跳过后台刷新（绝不会在其他浏览器中操作）"
+                    if matched_iids
+                    else "该账号尚未绑定所属浏览器实例，已跳过后台刷新（绝不会在其他浏览器中操作）"
+                ),
+            }
 
     loop = asyncio.get_running_loop()
     futs: list[asyncio.Future[dict[str, Any]]] = []
