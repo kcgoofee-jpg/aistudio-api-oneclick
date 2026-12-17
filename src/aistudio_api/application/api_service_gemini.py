@@ -669,6 +669,7 @@ def is_network_class_error(exc: Exception) -> bool:
 
 _LAST_BROWSER_REFRESH: dict[str, float] = {}
 _LAST_FORCE_TAB_RECOVERY: dict[str, float] = {}
+_LAST_BROWSER_NEEDS_LOGIN: dict[str, float] = {}
 
 
 def _allow_browser_refresh(account_id: str, cooldown_seconds: float = 600.0) -> bool:
@@ -685,10 +686,12 @@ def _allow_browser_refresh(account_id: str, cooldown_seconds: float = 600.0) -> 
 def _allow_force_tab_recovery(
     session_key: str, cooldown_seconds: float = 900.0
 ) -> bool:
-    """仅在 401/登录态失效且纯本地读不到新票时兜底刷新一次 PG 标签页；同浏览器会话 15 分钟内最多 1 次。"""
+    """仅在 401/登录态失效且纯本地同步未能救活时兜底刷新一次 PG 标签页；同浏览器会话 15 分钟内最多 1 次。"""
     import time as _time
 
     now = _time.time()
+    if now - _LAST_BROWSER_NEEDS_LOGIN.get(session_key, 0.0) < 300.0:
+        return False
     if now - _LAST_FORCE_TAB_RECOVERY.get(session_key, 0.0) < cooldown_seconds:
         return False
     _LAST_FORCE_TAB_RECOVERY[session_key] = now
@@ -949,6 +952,9 @@ async def handle_attempt_exception(
                 )
 
                 if ext_connected:
+                    import time as _time
+
+                    local_sync_ok_without_login_err = True
                     if _allow_browser_refresh(session_throttle_key):
                         br = await extension_bridge.request_refresh(
                             account_id=active_acc.id,
@@ -961,65 +967,77 @@ async def handle_attempt_exception(
                             if br.get("changed_count") is not None
                             else (br.get("changed") or 0)
                         )
-                        if br.get("ok") and not br.get("needs_login") and changed_cnt > 0:
+                        if br.get("needs_login"):
+                            _LAST_BROWSER_NEEDS_LOGIN[session_throttle_key] = _time.time()
+                            local_sync_ok_without_login_err = False
+                            logger.warning(
+                                "账号 %s 扩展上报浏览器已退出登录（跳过后台刷新标签页）: error=%s",
+                                active_acc.id,
+                                br.get("error"),
+                            )
+                        elif br.get("ok") and changed_cnt > 0:
+                            _LAST_BROWSER_NEEDS_LOGIN.pop(session_throttle_key, None)
                             logger.info(
                                 "账号 %s 触发 401 后扩展同步到新 Cookie（变更 %d 个账号），原地重试",
                                 active_acc.id,
                                 changed_cnt,
                             )
                             return True
-                        # 仅当扩展在线、浏览器核心登录态仍在、但本地短期滚动票据长时间未刷新导致 changed=0 时，
-                        # 才按严格低频冷却（同浏览器会话 15 分钟最多 1 次）通知真实浏览器刷新一次 PG 标签页续票。
-                        if (
-                            br.get("ok")
-                            and not br.get("needs_login")
-                            and changed_cnt == 0
-                            and _allow_force_tab_recovery(session_throttle_key)
-                        ):
-                            logger.info(
-                                "账号 %s 触发登录态失效且本地 Cookie 无变更，启动低频兜底：通知真实浏览器刷新一次 PG 标签页续票",
-                                active_acc.id,
-                            )
-                            tab_br = await extension_bridge.request_refresh(
-                                account_id=active_acc.id,
-                                force_tab=True,
-                                strict_account_binding=True,
-                                reason="401_tab_recovery",
-                                timeout=28.0,
-                            )
-                            tab_changed_cnt = int(
-                                tab_br.get("changed_count")
-                                if tab_br.get("changed_count") is not None
-                                else (tab_br.get("changed") or 0)
-                            )
-                            if (
-                                tab_br.get("ok")
-                                and not tab_br.get("needs_login")
-                                and tab_changed_cnt > 0
-                            ):
-                                logger.info(
-                                    "账号 %s 兜底刷新 PG 标签页成功（更新 %d 个账号），原地重试",
-                                    active_acc.id,
-                                    tab_changed_cnt,
-                                )
-                                return True
+                        elif not br.get("ok"):
+                            local_sync_ok_without_login_err = False
                             logger.warning(
-                                "账号 %s 兜底刷新 PG 标签页未获得新 Cookie: ok=%s, changed=%d, needs_login=%s, error=%s",
+                                "账号 %s 扩展纯本地同步失败: via=%s, error=%s",
                                 active_acc.id,
-                                tab_br.get("ok"),
-                                tab_changed_cnt,
-                                tab_br.get("needs_login"),
-                                tab_br.get("error"),
-                            )
-                        else:
-                            logger.warning(
-                                "账号 %s 扩展同步未获得新 Cookie（不再原地死循环重试）: ok=%s, changed=%d, needs_login=%s, error=%s",
-                                active_acc.id,
-                                br.get("ok"),
-                                changed_cnt,
-                                br.get("needs_login"),
+                                br.get("via"),
                                 br.get("error"),
                             )
+
+                    # 第 2 级兜底（与第 1 级纯本地冷却完全解耦）：
+                    # 1. 第 1 级纯本地同步返回 changed=0（长期未打开网页）；
+                    # 2. 或第 1 级虽同步到次要 Cookie 变更 (changed>0)，但原地重试紧接着依然报 401/登录态失效！
+                    # 只要浏览器未报 needs_login 且 15 分钟冷却允许，立即通知所属浏览器后台静默刷新一次 PG 标签页续票。
+                    if local_sync_ok_without_login_err and _allow_force_tab_recovery(
+                        session_throttle_key
+                    ):
+                        logger.info(
+                            "账号 %s 纯本地同步未能恢复登录态，启动低频兜底（15 分钟冷却）：通知所属浏览器后台刷新一次 PG 标签页续票",
+                            active_acc.id,
+                        )
+                        tab_br = await extension_bridge.request_refresh(
+                            account_id=active_acc.id,
+                            force_tab=True,
+                            strict_account_binding=True,
+                            reason="401_tab_recovery",
+                            timeout=28.0,
+                        )
+                        tab_changed_cnt = int(
+                            tab_br.get("changed_count")
+                            if tab_br.get("changed_count") is not None
+                            else (tab_br.get("changed") or 0)
+                        )
+                        if tab_br.get("needs_login"):
+                            _LAST_BROWSER_NEEDS_LOGIN[session_throttle_key] = _time.time()
+                        if (
+                            tab_br.get("ok")
+                            and not tab_br.get("needs_login")
+                            and tab_changed_cnt > 0
+                        ):
+                            _LAST_BROWSER_NEEDS_LOGIN.pop(session_throttle_key, None)
+                            logger.info(
+                                "账号 %s 所属浏览器后台刷新 PG 标签页成功（更新 %d 个账号），原地重试",
+                                active_acc.id,
+                                tab_changed_cnt,
+                            )
+                            return True
+                        logger.warning(
+                            "账号 %s 后台刷新 PG 标签页未获得新 Cookie: ok=%s, via=%s, changed=%d, needs_login=%s, error=%s",
+                            active_acc.id,
+                            tab_br.get("ok"),
+                            tab_br.get("via"),
+                            tab_changed_cnt,
+                            tab_br.get("needs_login"),
+                            tab_br.get("error"),
+                        )
                 else:
                     from aistudio_api.infrastructure.gateway.model_defaults import (
                         get_configured_cookie_keepalive,
@@ -1444,6 +1462,8 @@ async def _do_generate_content(
                         break
                 else:
                     ordinary_attempt += 1
+                if isinstance(exc, SessionExpiredError):
+                    auth_manager.force_recreate_signer = True
                 auth_manager.current_prepared = None
                 auth_manager.pinned_ctx = None
                 continue
@@ -1600,6 +1620,8 @@ async def _do_generate_content(
                         break
                 else:
                     ordinary_attempt += 1
+                if isinstance(exc, SessionExpiredError):
+                    auth_manager.force_recreate_signer = True
                 auth_manager.current_prepared = None
                 auth_manager.pinned_ctx = None
                 continue
@@ -2175,6 +2197,8 @@ def _build_gemini_streaming_response(
                                 raise
                         else:
                             ordinary_attempt += 1
+                        if isinstance(exc, SessionExpiredError):
+                            auth_manager.force_recreate_signer = True
                         auth_manager.current_prepared = None
                         auth_manager.pinned_ctx = None
                         continue
@@ -2339,6 +2363,8 @@ def _build_gemini_streaming_response(
                                 break
                         else:
                             ordinary_attempt += 1
+                        if isinstance(exc, SessionExpiredError):
+                            auth_manager.force_recreate_signer = True
                         auth_manager.current_prepared = None
                         auth_manager.pinned_ctx = None
                         continue
@@ -2662,6 +2688,8 @@ async def handle_gemini_decisions(
                         break
                 else:
                     ordinary_attempt += 1
+                if isinstance(exc, SessionExpiredError):
+                    auth_manager.force_recreate_signer = True
                 auth_manager.current_prepared = None
                 auth_manager.pinned_ctx = None
                 continue

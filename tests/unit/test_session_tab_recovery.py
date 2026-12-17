@@ -28,9 +28,11 @@ def _make_fake_account(acc_id: str = "acc_u0", cookie_id: str = "cookie_shared",
 def _reset_throttles():
     api_service_gemini._LAST_BROWSER_REFRESH.clear()
     api_service_gemini._LAST_FORCE_TAB_RECOVERY.clear()
+    api_service_gemini._LAST_BROWSER_NEEDS_LOGIN.clear()
     yield
     api_service_gemini._LAST_BROWSER_REFRESH.clear()
     api_service_gemini._LAST_FORCE_TAB_RECOVERY.clear()
+    api_service_gemini._LAST_BROWSER_NEEDS_LOGIN.clear()
 
 
 @pytest.mark.asyncio
@@ -219,4 +221,69 @@ async def test_force_tab_never_falls_back_to_unrelated_browser(
     assert res["ok"] is False
     assert res["via"] == "owner_browser_offline"
     assert fake_instances["br_other_chrome"]["pending_command"] is None
+
+
+@pytest.mark.asyncio
+async def test_local_sync_changed_but_still_401_immediately_escalates_to_force_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """复现 19:47 事故：第 1 次纯本地同步虽返回 changed=8 但原地重试仍 401 时，第 2 次必须立刻触发 force_tab=True 兜底。"""
+    acc = _make_fake_account("acc_77b3c4e9", "cookie_ba95edf5", "2")
+    fake_svc = SimpleNamespace(
+        get_active_account=lambda: acc,
+        get_account=lambda _id: acc,
+        is_cookie_generation_current=lambda _id, _cid: True,
+    )
+    monkeypatch.setattr(runtime_state, "account_service", fake_svc)
+    monkeypatch.setattr(runtime_state, "rotator", None)
+
+    calls: list[dict[str, object]] = []
+
+    async def fake_request_refresh(**kwargs):
+        calls.append(kwargs)
+        # 无论 force_tab=False 还是 True 都返回 changed=8（模拟第一次只变了次要 Cookie）
+        return {"ok": True, "needs_login": False, "changed_count": 8}
+
+    with (
+        patch("aistudio_api.infrastructure.browser.extension_bridge.is_connected", return_value=True),
+        patch(
+            "aistudio_api.infrastructure.browser.extension_bridge.request_refresh",
+            new=AsyncMock(side_effect=fake_request_refresh),
+        ),
+    ):
+        # 第 1 次 401：先走纯本地同步（0 请求 Google），拿到 changed=8 -> 返回 True 原地重试
+        r1 = await api_service_gemini.handle_attempt_exception(
+            SessionExpiredError("认证失效 (HTTP 401)"),
+            attempt=0,
+            model_path="gemini-3.5-flash-lite",
+            normalized_model="gemini-3.5-flash-lite",
+        )
+        assert r1 is True
+        assert len(calls) == 1
+        assert calls[0]["force_tab"] is False
+
+        # 第 2 次（紧接着 0.2s 后原地重试依然 401）：此时纯本地在 10 分钟冷却内，
+        # 但必须解耦触发第 2 级后台静默刷所属浏览器 PG 标签页！
+        r2 = await api_service_gemini.handle_attempt_exception(
+            SessionExpiredError("认证失效 (HTTP 401)"),
+            attempt=1,
+            model_path="gemini-3.5-flash-lite",
+            normalized_model="gemini-3.5-flash-lite",
+        )
+        assert r2 is True
+        assert len(calls) == 2
+        assert calls[1]["force_tab"] is True
+        assert calls[1]["strict_account_binding"] is True
+        assert calls[1]["reason"] == "401_tab_recovery"
+
+        # 第 3 次若依然 401：两级冷却均已用掉，绝不能死循环再刷，直接抛出
+        with pytest.raises(HTTPException):
+            await api_service_gemini.handle_attempt_exception(
+                SessionExpiredError("认证失效 (HTTP 401)"),
+                attempt=2,
+                model_path="gemini-3.5-flash-lite",
+                normalized_model="gemini-3.5-flash-lite",
+            )
+    assert len(calls) == 2
+
 
