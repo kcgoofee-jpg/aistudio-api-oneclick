@@ -623,7 +623,7 @@ def _default_config() -> dict[str, object]:
 
 
 _CONFIG_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
-_API_KEYS_CACHE: dict[str, tuple[float, frozenset[str], list[dict[str, str]]]] = {}
+_API_KEYS_CACHE: dict[str, tuple[float, frozenset[str], list[dict[str, Any]]]] = {}
 
 
 def invalidate_config_cache() -> None:
@@ -727,8 +727,10 @@ def resolve_model_defaults(
 
 def get_configured_api_key_items(
     config_path: str | os.PathLike[str] | None = None,
-) -> list[dict[str, str]]:
-    """获取 config.yaml 中配置的结构化 API Key 列表（含备注名与创建时间）。"""
+) -> list[dict[str, Any]]:
+    """获取 config.yaml 中配置的结构化 API Key 列表（含备注名、创建时间及可选模型权限/限额规则）。"""
+    from aistudio_api.application.api_key_policy import normalize_api_key_record
+
     resolved_path = _resolve_config_path(config_path)
     path_key = str(resolved_path.resolve())
     try:
@@ -742,27 +744,20 @@ def get_configured_api_key_items(
 
     config = _load_yaml_config(resolved_path)
     raw_keys = config.get("api_keys")
-    items: list[dict[str, str]] = []
+    items: list[dict[str, Any]] = []
     if isinstance(raw_keys, list):
         for k in raw_keys:
-            if isinstance(k, dict):
-                key_val = str(k.get("key") or "").strip()
-                name_val = str(k.get("name") or "API Key").strip()
-                created_val = str(k.get("created_at") or "").strip()
-                if key_val:
-                    items.append(
-                        {"key": key_val, "name": name_val, "created_at": created_val}
-                    )
-            elif isinstance(k, str) and k.strip():
-                items.append({"key": k.strip(), "name": "API Key", "created_at": ""})
+            norm = normalize_api_key_record(k)
+            if norm is not None:
+                items.append(norm)
     elif isinstance(raw_keys, str):
         for line in raw_keys.splitlines():
             for part in line.split(","):
-                s = part.strip()
-                if s:
-                    items.append({"key": s, "name": "API Key", "created_at": ""})
+                norm = normalize_api_key_record(part)
+                if norm is not None:
+                    items.append(norm)
 
-    keys_set = frozenset(item["key"] for item in items if item.get("key"))
+    keys_set = frozenset(str(item["key"]) for item in items if item.get("key"))
     _API_KEYS_CACHE[path_key] = (mtime, keys_set, items)
     return items
 

@@ -6,7 +6,7 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from aistudio_api.api.dependencies import get_runtime_state
 from aistudio_api.api.response_models import (
@@ -137,10 +137,12 @@ def _model_list_options(*, full: bool = False) -> dict[str, object]:
 )
 @router.get("/v1beta/models", response_model=GeminiModelListResponse)
 async def list_models(
+    request: Request,
     runtime_state: RuntimeState = Depends(get_runtime_state),
     full: bool = False,
 ) -> GeminiModelListResponse:
     session = runtime_state.client.session if runtime_state.client else None
+    from aistudio_api.application.api_key_policy import filter_model_items_for_request
     from aistudio_api.application.enhancements import build_model_variants
     from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 
@@ -151,6 +153,7 @@ async def list_models(
         prefix_models=True,
         **_model_list_options(full=full),  # type: ignore[arg-type]
     )
+    expanded = filter_model_items_for_request(request, expanded)
     models = [_to_gemini_model(item) for item in expanded]
     logger.debug("返回模型列表: count=%d, full=%s", len(models), full)
     return GeminiModelListResponse(models=models)
@@ -159,6 +162,7 @@ async def list_models(
 @router.get("/models/", include_in_schema=False)
 @router.get("/models")
 async def list_models_compat(
+    request: Request,
     runtime_state: RuntimeState = Depends(get_runtime_state),
     full: bool = False,
 ) -> dict[str, object]:
@@ -168,6 +172,7 @@ async def list_models_compat(
     ``{"object":"list","data":[{id,...}], "models":[{name,...}]}``
     """
     session = runtime_state.client.session if runtime_state.client else None
+    from aistudio_api.application.api_key_policy import filter_model_items_for_request
     from aistudio_api.application.enhancements import build_model_variants
     from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 
@@ -177,6 +182,7 @@ async def list_models_compat(
         prefix_models=False,
         **_model_list_options(full=full),  # type: ignore[arg-type]
     )
+    expanded = filter_model_items_for_request(request, expanded)
     gemini = [
         _to_gemini_model({**item, "name": f"models/{item['id']}"}).model_dump(
             mode="json", exclude_none=True

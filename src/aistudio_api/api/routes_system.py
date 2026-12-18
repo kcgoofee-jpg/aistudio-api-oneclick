@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from aistudio_api.api.dependencies import get_runtime_state
 from aistudio_api.api.response_models import (
@@ -467,47 +467,158 @@ async def update_logging_config(req: LoggingConfigRequest) -> dict[str, object]:
     }
 
 
-# ========== API Key 备注与密钥管理 ==========
+# ========== API Key 备注、权限限额与密钥管理 ==========
+
+
+class ApiKeyModelLimitConfig(BaseModel):
+    rpm_limit: int = 0
+    daily_limit: int = 0
+    total_limit: int = 0
+
+
+class ApiKeyModelUsage(BaseModel):
+    total: int = 0
+    today: int = 0
+    rpm_current: int = 0
+
+
+class ApiKeyUsageSummary(BaseModel):
+    date_key: str = ""
+    total_requests: int = 0
+    today_requests: int = 0
+    rpm_current: int = 0
+    models: dict[str, ApiKeyModelUsage] = Field(default_factory=dict)
 
 
 class ApiKeyItemModel(BaseModel):
     name: str = "API Key"
     key: str = ""
     created_at: str | None = None
+    enabled: bool = True
+    allowed_models: list[str] = Field(default_factory=list)
+    rpm_limit: int = 0
+    daily_limit: int = 0
+    total_limit: int = 0
+    model_limits: dict[str, ApiKeyModelLimitConfig] = Field(default_factory=dict)
+    usage: ApiKeyUsageSummary | None = None
 
 
 class CreateApiKeyRequest(BaseModel):
     name: str = "API Key"
     key: str | None = None
+    enabled: bool = True
+    allowed_models: list[str] | None = None
+    rpm_limit: int = 0
+    daily_limit: int = 0
+    total_limit: int = 0
+    model_limits: dict[str, ApiKeyModelLimitConfig] | None = None
 
 
 class UpdateApiKeyRequest(BaseModel):
-    name: str
+    name: str | None = None
+    enabled: bool | None = None
+    allowed_models: list[str] | None = None
+    rpm_limit: int | None = None
+    daily_limit: int | None = None
+    total_limit: int | None = None
+    model_limits: dict[str, ApiKeyModelLimitConfig] | None = None
+
+
+class ResetApiKeyUsageRequest(BaseModel):
+    key: str
+    model_id: str | None = None
+
+
+def _build_api_key_item_model(record: dict[str, Any]) -> ApiKeyItemModel:
+    from aistudio_api.application.api_key_policy import api_key_usage_store
+
+    key_val = str(record.get("key") or "")
+    raw_ml = record.get("model_limits")
+    ml_models: dict[str, ApiKeyModelLimitConfig] = {}
+    if isinstance(raw_ml, dict):
+        for m_id, m_cfg in raw_ml.items():
+            if isinstance(m_cfg, dict):
+                ml_models[str(m_id)] = ApiKeyModelLimitConfig(
+                    rpm_limit=int(m_cfg.get("rpm_limit") or 0),
+                    daily_limit=int(m_cfg.get("daily_limit") or 0),
+                    total_limit=int(m_cfg.get("total_limit") or 0),
+                )
+    snap = api_key_usage_store.get_usage_snapshot(key_val) if key_val else None
+    usage_model = (
+        ApiKeyUsageSummary(
+            date_key=str(snap.get("date_key") or ""),
+            total_requests=int(snap.get("total_requests") or 0),
+            today_requests=int(snap.get("today_requests") or 0),
+            rpm_current=int(snap.get("rpm_current") or 0),
+            models={
+                str(mid): ApiKeyModelUsage(
+                    total=int(mu.get("total") or 0),
+                    today=int(mu.get("today") or 0),
+                    rpm_current=int(mu.get("rpm_current") or 0),
+                )
+                for mid, mu in (snap.get("models") or {}).items()
+                if isinstance(mu, dict)
+            },
+        )
+        if snap is not None
+        else None
+    )
+    return ApiKeyItemModel(
+        name=str(record.get("name") or "API Key"),
+        key=key_val,
+        created_at=str(record.get("created_at") or "") or None,
+        enabled=bool(record.get("enabled", True)),
+        allowed_models=list(record.get("allowed_models") or []),
+        rpm_limit=int(record.get("rpm_limit") or 0),
+        daily_limit=int(record.get("daily_limit") or 0),
+        total_limit=int(record.get("total_limit") or 0),
+        model_limits=ml_models,
+        usage=usage_model,
+    )
+
+
+def _load_normalized_api_keys_from_yaml(
+    parsed: dict[str, Any],
+) -> list[dict[str, Any]]:
+    from aistudio_api.application.api_key_policy import normalize_api_key_record
+
+    raw_keys = parsed.get("api_keys")
+    records: list[dict[str, Any]] = []
+    if isinstance(raw_keys, list):
+        for item in raw_keys:
+            norm = normalize_api_key_record(item)
+            if norm is not None:
+                records.append(norm)
+    elif isinstance(raw_keys, str):
+        for line in raw_keys.splitlines():
+            for part in line.split(","):
+                norm = normalize_api_key_record(part)
+                if norm is not None:
+                    records.append(norm)
+    return records
 
 
 @protected_router.get("/api-keys", response_model=list[ApiKeyItemModel])
 async def list_api_keys() -> list[ApiKeyItemModel]:
-    """获取 config.yaml 中配置的 API Keys 列表。"""
+    """获取 config.yaml 中配置的 API Keys 列表（含每把 Key 的权限、限额与实时用量）。"""
     from aistudio_api.infrastructure.gateway.model_defaults import (
         get_configured_api_key_items,
     )
 
     items = get_configured_api_key_items()
-    return [
-        ApiKeyItemModel(
-            name=item.get("name") or "API Key",
-            key=item.get("key") or "",
-            created_at=item.get("created_at") or None,
-        )
-        for item in items
-    ]
+    return [_build_api_key_item_model(item) for item in items]
 
 
 @protected_router.post("/api-keys", response_model=ApiKeyItemModel)
 async def create_api_key(req: CreateApiKeyRequest) -> ApiKeyItemModel:
-    """在 config.yaml 中添加新的 API Key。"""
+    """在 config.yaml 中添加新的 API Key（默认不限制模型、次数与速率）。"""
     import secrets
     from datetime import UTC, datetime
+
+    from aistudio_api.application.api_key_policy import (
+        normalize_api_key_record,
+        serialize_api_key_record_for_yaml,
+    )
 
     new_key = (
         req.key.strip()
@@ -523,38 +634,67 @@ async def create_api_key(req: CreateApiKeyRequest) -> ApiKeyItemModel:
     if not isinstance(parsed, dict):
         parsed = {}
 
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            if isinstance(item, dict):
-                new_list.append(
-                    {
-                        "name": str(item.get("name") or "API Key"),
-                        "key": str(item.get("key") or ""),
-                        "created_at": str(item.get("created_at") or ""),
-                    }
-                )
-            elif isinstance(item, str) and item.strip():
-                new_list.append(
-                    {"name": "API Key", "key": item.strip(), "created_at": ""}
-                )
+    records = _load_normalized_api_keys_from_yaml(parsed)
+    if any(r["key"] == new_key for r in records):
+        raise HTTPException(409, detail="该 API Key 已存在，请更换自定义密钥")
 
-    new_list.append({"name": name, "key": new_key, "created_at": created_at})
-    parsed["api_keys"] = new_list
+    raw_new: dict[str, Any] = {
+        "name": name,
+        "key": new_key,
+        "created_at": created_at,
+        "enabled": req.enabled,
+        "allowed_models": req.allowed_models or [],
+        "rpm_limit": req.rpm_limit,
+        "daily_limit": req.daily_limit,
+        "total_limit": req.total_limit,
+        "model_limits": (
+            {k: v.model_dump() for k, v in req.model_limits.items()}
+            if req.model_limits
+            else {}
+        ),
+    }
+    norm_new = normalize_api_key_record(raw_new)
+    if norm_new is None:
+        raise HTTPException(400, detail="API Key 不能为空")
+    records.append(norm_new)
 
+    parsed["api_keys"] = [serialize_api_key_record_for_yaml(r) for r in records]
     config_path.write_text(
         yaml.dump(parsed, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
     invalidate_config_cache()
 
     logger.info("创建 API Key: 备注=%s, 前缀=%s", name, new_key[:8] + "...")
-    return ApiKeyItemModel(name=name, key=new_key, created_at=created_at)
+    return _build_api_key_item_model(norm_new)
+
+
+@protected_router.post("/api-keys/reset-usage")
+async def reset_api_key_usage(req: ResetApiKeyUsageRequest) -> dict[str, object]:
+    """重置指定 API Key 的调用次数与每分钟计数（可选仅重置单个模型）。"""
+    from aistudio_api.application.api_key_policy import api_key_usage_store
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_api_keys,
+    )
+
+    key_val = req.key.strip()
+    if not key_val or key_val not in get_configured_api_keys():
+        raise HTTPException(404, detail="未找到该 API Key")
+    usage = api_key_usage_store.reset_usage(key_val, model_id=req.model_id)
+    logger.info(
+        "重置 API Key 用量: 前缀=%s, model=%s",
+        key_val[:8] + "...",
+        req.model_id or "全部",
+    )
+    return {"ok": True, "usage": usage}
 
 
 @protected_router.delete("/api-keys/{key_value:path}")
 async def delete_api_key(key_value: str) -> dict[str, bool]:
-    """在 config.yaml 中删除指定 API Key。"""
+    """在 config.yaml 中删除指定 API Key（完整保留其余 Key 的权限与限额规则）。"""
+    from aistudio_api.application.api_key_policy import (
+        api_key_usage_store,
+        serialize_api_key_record_for_yaml,
+    )
 
     config_path = _resolve_config_path(None)
     content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
@@ -562,34 +702,17 @@ async def delete_api_key(key_value: str) -> dict[str, bool]:
     if not isinstance(parsed, dict):
         raise HTTPException(404, detail="未找到 API Key")
 
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    found = False
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            item_key = str(item.get("key") if isinstance(item, dict) else item).strip()
-            if item_key == key_value:
-                found = True
-                continue
-            if isinstance(item, dict):
-                new_list.append(
-                    {
-                        "name": str(item.get("name") or "API Key"),
-                        "key": item_key,
-                        "created_at": str(item.get("created_at") or ""),
-                    }
-                )
-            elif item_key:
-                new_list.append({"name": "API Key", "key": item_key, "created_at": ""})
-
-    if not found:
+    records = _load_normalized_api_keys_from_yaml(parsed)
+    remaining = [r for r in records if r["key"] != key_value]
+    if len(remaining) == len(records):
         raise HTTPException(404, detail="未找到该 API Key")
 
-    parsed["api_keys"] = new_list
+    parsed["api_keys"] = [serialize_api_key_record_for_yaml(r) for r in remaining]
     config_path.write_text(
         yaml.dump(parsed, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
     invalidate_config_cache()
+    api_key_usage_store.reset_usage(key_value)
 
     logger.info("删除 API Key: 前缀=%s", key_value[:8] + "...")
     return {"ok": True}
@@ -599,7 +722,11 @@ async def delete_api_key(key_value: str) -> dict[str, bool]:
 async def update_api_key_name(
     key_value: str, req: UpdateApiKeyRequest
 ) -> ApiKeyItemModel:
-    """在 config.yaml 中更新指定 API Key 的备注名。"""
+    """更新指定 API Key 的备注名、启用状态、允许模型列表、次数限额与每分钟速率限制。"""
+    from aistudio_api.application.api_key_policy import (
+        normalize_api_key_record,
+        serialize_api_key_record_for_yaml,
+    )
 
     config_path = _resolve_config_path(None)
     content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
@@ -607,41 +734,58 @@ async def update_api_key_name(
     if not isinstance(parsed, dict):
         raise HTTPException(404, detail="未找到 API Key")
 
-    raw_keys = parsed.get("api_keys")
-    new_list: list[dict[str, str]] = []
-    updated_item: ApiKeyItemModel | None = None
-    new_name = req.name.strip() if req.name.strip() else "API Key"
+    records = _load_normalized_api_keys_from_yaml(parsed)
+    updated_record: dict[str, Any] | None = None
+    new_records: list[dict[str, Any]] = []
 
-    if isinstance(raw_keys, list):
-        for item in raw_keys:
-            item_key = str(item.get("key") if isinstance(item, dict) else item).strip()
-            created = str(item.get("created_at") if isinstance(item, dict) else "")
-            if item_key == key_value:
-                updated_item = ApiKeyItemModel(
-                    name=new_name, key=item_key, created_at=created or None
-                )
-                new_list.append(
-                    {"name": new_name, "key": item_key, "created_at": created}
-                )
-            else:
-                name_val = str(
-                    item.get("name") if isinstance(item, dict) else "API Key"
-                )
-                new_list.append(
-                    {"name": name_val, "key": item_key, "created_at": created}
-                )
+    for rec in records:
+        if rec["key"] == key_value:
+            merged = dict(rec)
+            if req.name is not None:
+                merged["name"] = req.name.strip() or "API Key"
+            if req.enabled is not None:
+                merged["enabled"] = bool(req.enabled)
+            if req.allowed_models is not None:
+                merged["allowed_models"] = list(req.allowed_models)
+            if req.rpm_limit is not None:
+                merged["rpm_limit"] = max(0, int(req.rpm_limit))
+            if req.daily_limit is not None:
+                merged["daily_limit"] = max(0, int(req.daily_limit))
+            if req.total_limit is not None:
+                merged["total_limit"] = max(0, int(req.total_limit))
+            if req.model_limits is not None:
+                merged["model_limits"] = {
+                    k: v.model_dump() for k, v in req.model_limits.items()
+                }
+            norm = normalize_api_key_record(merged)
+            if norm is None:
+                raise HTTPException(400, detail="API Key 规则校验失败")
+            updated_record = norm
+            new_records.append(norm)
+        else:
+            new_records.append(rec)
 
-    if not updated_item:
+    if updated_record is None:
         raise HTTPException(404, detail="未找到该 API Key")
 
-    parsed["api_keys"] = new_list
+    parsed["api_keys"] = [serialize_api_key_record_for_yaml(r) for r in new_records]
     config_path.write_text(
         yaml.dump(parsed, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
     invalidate_config_cache()
-    logger.info("更新 API Key 备注: 前缀=%s, 备注=%s", key_value[:8] + "...", new_name)
+    logger.info(
+        "更新 API Key 配置: 前缀=%s, 备注=%s, enabled=%s, allowed_models=%d, rpm=%d, daily=%d, total=%d, model_limits=%d",
+        key_value[:8] + "...",
+        updated_record["name"],
+        updated_record["enabled"],
+        len(updated_record["allowed_models"]),
+        updated_record["rpm_limit"],
+        updated_record["daily_limit"],
+        updated_record["total_limit"],
+        len(updated_record["model_limits"]),
+    )
 
-    return updated_item
+    return _build_api_key_item_model(updated_record)
 
 
 # ========== 号池（账号池）与额度刷新管理 API ==========

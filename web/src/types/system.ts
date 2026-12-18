@@ -45,19 +45,58 @@ export interface UpdateLoggingConfigResponse {
 export interface HealthCheckResponse {
   status: string
 }
+export interface ApiKeyModelLimit {
+  rpm_limit: number
+  daily_limit: number
+  total_limit: number
+}
+
+export interface ApiKeyModelUsage {
+  total: number
+  today: number
+  rpm_current: number
+}
+
+export interface ApiKeyUsageSummary {
+  date_key: string
+  total_requests: number
+  today_requests: number
+  rpm_current: number
+  models: Record<string, ApiKeyModelUsage>
+}
+
 export interface ApiKeyItem {
   name: string
   key: string
   created_at?: string | null
+  enabled?: boolean
+  allowed_models?: string[]
+  rpm_limit?: number
+  daily_limit?: number
+  total_limit?: number
+  model_limits?: Record<string, ApiKeyModelLimit>
+  usage?: ApiKeyUsageSummary | null
 }
 
 export interface CreateApiKeyRequest {
   name?: string
   key?: string
+  enabled?: boolean
+  allowed_models?: string[]
+  rpm_limit?: number
+  daily_limit?: number
+  total_limit?: number
+  model_limits?: Record<string, ApiKeyModelLimit>
 }
 
 export interface UpdateApiKeyRequest {
-  name: string
+  name?: string
+  enabled?: boolean
+  allowed_models?: string[]
+  rpm_limit?: number
+  daily_limit?: number
+  total_limit?: number
+  model_limits?: Record<string, ApiKeyModelLimit>
 }
 
 export interface LocalVersionInfo {

@@ -93,6 +93,8 @@ def require_api_key(request: Request) -> None:
         )
 
     if token in all_valid_keys:
+        request.state.api_key_token = token
+        request.state.is_admin_api_token = False
         return
 
     # 匹配管理密码（管理员具备超级 API 访问权限）
@@ -102,6 +104,8 @@ def require_api_key(request: Request) -> None:
         and settings.web_password.strip()
         and secrets.compare_digest(token, settings.web_password)
     ):
+        request.state.api_key_token = token
+        request.state.is_admin_api_token = True
         return
     client_ip = request.client.host if request.client else "unknown"
     logger.warning("API 鉴权失败: 客户端=%s, API Key 无效", client_ip)

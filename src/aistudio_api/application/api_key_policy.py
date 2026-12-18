@@ -1,0 +1,536 @@
+"""单 API Key 精细化权限、模型白名单、次数限额与每分钟速率控制（RPM）。
+
+核心原则：
+1. 默认零限制：未配置任何规则的 API Key（包括旧版纯字符串配置）与此前行为完全一致。
+2. 智能基础模型归一：客户端传入带后缀变体（如 ``-流式``、``-假流式``、``-抗截断``、``-high``、``-1:1-1k``）
+   时，自动解析为基础模型本名再做白名单与限额匹配。
+3. 精准计数与安全持久化：
+   - RPM 采用内存 60 秒滑动窗口；
+   - 每日次数跟随网关统一的 ``quota_date_key`` 自动跨日重置；
+   - 累计总次数与当日次数以 Key SHA-256 哈希作为主键持久化到 ``data/api_key_usage.json``（不落盘明文密钥）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from fastapi import HTTPException, Request
+
+from aistudio_api.config import resolve_data_dir
+from aistudio_api.infrastructure.utils.common import atomic_write_json
+from aistudio_api.infrastructure.utils.logger import get_logger
+
+logger = get_logger("api_key_policy")
+
+
+def _non_negative_int(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def normalize_policy_model_id(model_id: str | None) -> str:
+    """将客户端请求的模型名（可能带 models/ 前缀或增强/思考/图片后缀）归一化为基础模型本名。"""
+    from aistudio_api.application.enhancements import split_model_flags
+    from aistudio_api.infrastructure.gateway.model_defaults import normalize_model_name
+
+    raw = str(model_id or "").strip().removeprefix("models/")
+    if not raw:
+        return ""
+    base, _, _ = split_model_flags(raw)
+    cleaned = (base or raw).strip().removeprefix("models/")
+    # 兼容 model_aliases 映射后的目标基础名
+    try:
+        mapped = normalize_model_name(cleaned)
+        if mapped:
+            cleaned = str(mapped).strip().removeprefix("models/")
+    except Exception:
+        pass
+    return cleaned
+
+
+def normalize_api_key_record(raw: Any) -> dict[str, Any] | None:
+    """将 config.yaml 中单条 api_keys 记录规范化为包含完整可选规则的字典。"""
+    if isinstance(raw, str):
+        key_val = raw.strip()
+        if not key_val:
+            return None
+        return {
+            "key": key_val,
+            "name": "API Key",
+            "created_at": "",
+            "enabled": True,
+            "allowed_models": [],
+            "rpm_limit": 0,
+            "daily_limit": 0,
+            "total_limit": 0,
+            "model_limits": {},
+        }
+    if not isinstance(raw, dict):
+        return None
+    key_val = str(raw.get("key") or "").strip()
+    if not key_val:
+        return None
+    name_val = str(raw.get("name") or "API Key").strip() or "API Key"
+    created_val = str(raw.get("created_at") or "").strip()
+    enabled_val = True if raw.get("enabled") is None else bool(raw.get("enabled"))
+
+    allowed_raw = raw.get("allowed_models")
+    allowed_models: list[str] = []
+    seen_allowed: set[str] = set()
+    if isinstance(allowed_raw, list):
+        for item in allowed_raw:
+            norm = normalize_policy_model_id(str(item or ""))
+            if norm and norm not in seen_allowed:
+                seen_allowed.add(norm)
+                allowed_models.append(norm)
+
+    model_limits_raw = raw.get("model_limits")
+    model_limits: dict[str, dict[str, int]] = {}
+    if isinstance(model_limits_raw, dict):
+        for m_key, m_cfg in model_limits_raw.items():
+            norm_m = normalize_policy_model_id(str(m_key or ""))
+            if not norm_m or not isinstance(m_cfg, dict):
+                continue
+            rpm = _non_negative_int(m_cfg.get("rpm_limit"))
+            daily = _non_negative_int(m_cfg.get("daily_limit"))
+            total = _non_negative_int(m_cfg.get("total_limit"))
+            if rpm > 0 or daily > 0 or total > 0:
+                model_limits[norm_m] = {
+                    "rpm_limit": rpm,
+                    "daily_limit": daily,
+                    "total_limit": total,
+                }
+
+    return {
+        "key": key_val,
+        "name": name_val,
+        "created_at": created_val,
+        "enabled": enabled_val,
+        "allowed_models": allowed_models,
+        "rpm_limit": _non_negative_int(raw.get("rpm_limit")),
+        "daily_limit": _non_negative_int(raw.get("daily_limit")),
+        "total_limit": _non_negative_int(raw.get("total_limit")),
+        "model_limits": model_limits,
+    }
+
+
+def serialize_api_key_record_for_yaml(record: dict[str, Any]) -> dict[str, Any]:
+    """将规范化记录精简序列化以便写入 config.yaml（默认不限制项保持简洁）。"""
+    out: dict[str, Any] = {
+        "name": str(record.get("name") or "API Key"),
+        "key": str(record.get("key") or ""),
+        "created_at": str(record.get("created_at") or ""),
+    }
+    if record.get("enabled") is False:
+        out["enabled"] = False
+    allowed = record.get("allowed_models")
+    if isinstance(allowed, list) and allowed:
+        out["allowed_models"] = list(allowed)
+    for field_name in ("rpm_limit", "daily_limit", "total_limit"):
+        val = _non_negative_int(record.get(field_name))
+        if val > 0:
+            out[field_name] = val
+    model_limits = record.get("model_limits")
+    if isinstance(model_limits, dict) and model_limits:
+        cleaned_ml: dict[str, dict[str, int]] = {}
+        for m_id, m_cfg in model_limits.items():
+            if not isinstance(m_cfg, dict):
+                continue
+            entry: dict[str, int] = {}
+            for k in ("rpm_limit", "daily_limit", "total_limit"):
+                v = _non_negative_int(m_cfg.get(k))
+                if v > 0:
+                    entry[k] = v
+            if entry:
+                cleaned_ml[str(m_id)] = entry
+        if cleaned_ml:
+            out["model_limits"] = cleaned_ml
+    return out
+
+
+def _key_hash(key_value: str) -> str:
+    return hashlib.sha256(key_value.encode("utf-8")).hexdigest()[:24]
+
+
+def _current_quota_date_key() -> str:
+    try:
+        from aistudio_api.application.account_rotator import get_quota_reset_info
+
+        info = get_quota_reset_info()
+        key = str(info.get("quota_date_key") or "").strip()
+        if key:
+            return key
+    except Exception:
+        pass
+    return time.strftime("%Y-%m-%d")
+
+
+class ApiKeyUsageStore:
+    """管理每个 API Key 的滑动 60 秒窗口（RPM）与持久化每日/累计调用计数。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._loaded_path: str | None = None
+        # usage[key_hash] = {
+        #   "date_key": "YYYY-MM-DD",
+        #   "total_requests": int,
+        #   "today_requests": int,
+        #   "models": { base_model: {"total": int, "today": int} }
+        # }
+        self._usage: dict[str, dict[str, Any]] = {}
+        # 滑动 60 秒窗口时间戳：global -> deque[float], per_model[(kh, model)] -> deque[float]
+        self._global_windows: dict[str, deque[float]] = {}
+        self._model_windows: dict[tuple[str, str], deque[float]] = {}
+
+    def _usage_file(self) -> Path:
+        return resolve_data_dir() / "api_key_usage.json"
+
+    def _ensure_loaded_locked(self) -> None:
+        path = self._usage_file()
+        path_key = str(path.resolve())
+        if self._loaded_path == path_key:
+            return
+        self._loaded_path = path_key
+        self._usage = {}
+        if path.is_file():
+            try:
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    for kh, rec in parsed.items():
+                        if isinstance(rec, dict):
+                            self._usage[str(kh)] = rec
+            except Exception as exc:
+                logger.warning("读取 api_key_usage.json 失败，已重置内存用量: %s", exc)
+
+    def _save_locked(self) -> None:
+        path = self._usage_file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, self._usage)
+        except Exception as exc:
+            logger.debug("保存 api_key_usage.json 失败: %s", exc)
+
+    def _ensure_entry_for_date_locked(self, kh: str, date_key: str) -> dict[str, Any]:
+        entry = self._usage.get(kh)
+        if not isinstance(entry, dict):
+            entry = {
+                "date_key": date_key,
+                "total_requests": 0,
+                "today_requests": 0,
+                "models": {},
+            }
+            self._usage[kh] = entry
+        models = entry.get("models")
+        if not isinstance(models, dict):
+            models = {}
+            entry["models"] = models
+        if entry.get("date_key") != date_key:
+            entry["date_key"] = date_key
+            entry["today_requests"] = 0
+            for m_rec in models.values():
+                if isinstance(m_rec, dict):
+                    m_rec["today"] = 0
+        return entry
+
+    @staticmethod
+    def _prune_window(dq: deque[float], now: float) -> None:
+        cutoff = now - 60.0
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+
+    def check_and_consume(
+        self,
+        *,
+        policy: dict[str, Any],
+        model_id: str,
+        now: float | None = None,
+    ) -> None:
+        """校验单 Key 规则；全部通过后记录本次调用，不通过则抛出 403 / 429 HTTPException。"""
+        if not policy.get("enabled", True):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": f"API Key ({policy.get('name') or 'API Key'}) 已被管理员禁用",
+                    "type": "permission_error",
+                },
+            )
+
+        base_model = normalize_policy_model_id(model_id)
+        allowed_models: list[str] = list(policy.get("allowed_models") or [])
+        if allowed_models and base_model not in allowed_models:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": f"当前 API Key 无权调用模型 '{base_model}'（仅允许: {', '.join(allowed_models[:8])}{'...' if len(allowed_models) > 8 else ''}）",
+                    "type": "permission_error",
+                },
+            )
+
+        key_val = str(policy.get("key") or "")
+        kh = _key_hash(key_val)
+        now_ts = time.monotonic() if now is None else now
+        date_key = _current_quota_date_key()
+
+        global_rpm = _non_negative_int(policy.get("rpm_limit"))
+        global_daily = _non_negative_int(policy.get("daily_limit"))
+        global_total = _non_negative_int(policy.get("total_limit"))
+
+        model_limits = policy.get("model_limits")
+        m_cfg = (
+            model_limits.get(base_model)
+            if isinstance(model_limits, dict) and base_model
+            else None
+        )
+        model_rpm = _non_negative_int(m_cfg.get("rpm_limit")) if isinstance(m_cfg, dict) else 0
+        model_daily = _non_negative_int(m_cfg.get("daily_limit")) if isinstance(m_cfg, dict) else 0
+        model_total = _non_negative_int(m_cfg.get("total_limit")) if isinstance(m_cfg, dict) else 0
+
+        with self._lock:
+            self._ensure_loaded_locked()
+            entry = self._ensure_entry_for_date_locked(kh, date_key)
+            models_usage: dict[str, dict[str, int]] = entry["models"]
+            m_usage = models_usage.get(base_model)
+            if not isinstance(m_usage, dict):
+                m_usage = {"total": 0, "today": 0}
+
+            g_win = self._global_windows.setdefault(kh, deque())
+            self._prune_window(g_win, now_ts)
+            m_win_key = (kh, base_model)
+            m_win = self._model_windows.setdefault(m_win_key, deque())
+            self._prune_window(m_win, now_ts)
+
+            # 1. 全局 RPM 校验
+            if global_rpm > 0 and len(g_win) >= global_rpm:
+                retry_after = max(1, math.ceil(60.0 - (now_ts - g_win[0])))
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 请求频率超限（每分钟最多 {global_rpm} 条），请 {retry_after} 秒后重试",
+                        "type": "api_key_rate_limit",
+                        "code": "api_key_rpm_exceeded",
+                    },
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Scope": "api_key",
+                    },
+                )
+
+            # 2. 单模型 RPM 校验
+            if model_rpm > 0 and len(m_win) >= model_rpm:
+                retry_after = max(1, math.ceil(60.0 - (now_ts - m_win[0])))
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 调用模型 '{base_model}' 频率超限（每分钟最多 {model_rpm} 条），请 {retry_after} 秒后重试",
+                        "type": "api_key_rate_limit",
+                        "code": "api_key_model_rpm_exceeded",
+                    },
+                    headers={
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Scope": "api_key",
+                    },
+                )
+
+            # 3. 全局每日次数校验
+            if global_daily > 0 and int(entry.get("today_requests", 0)) >= global_daily:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 今日可用次数已耗尽（{entry['today_requests']}/{global_daily} 次），等待每日刷新后再试",
+                        "type": "api_key_quota_exceeded",
+                        "code": "api_key_daily_limit_exceeded",
+                    },
+                    headers={"X-RateLimit-Scope": "api_key"},
+                )
+
+            # 4. 全局总次数校验
+            if global_total > 0 and int(entry.get("total_requests", 0)) >= global_total:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 累计可用总次数已耗尽（{entry['total_requests']}/{global_total} 次）",
+                        "type": "api_key_quota_exceeded",
+                        "code": "api_key_total_limit_exceeded",
+                    },
+                    headers={"X-RateLimit-Scope": "api_key"},
+                )
+
+            # 5. 单模型每日次数校验
+            if model_daily > 0 and int(m_usage.get("today", 0)) >= model_daily:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 今日调用模型 '{base_model}' 次数已达上限（{m_usage['today']}/{model_daily} 次）",
+                        "type": "api_key_quota_exceeded",
+                        "code": "api_key_model_daily_limit_exceeded",
+                    },
+                    headers={"X-RateLimit-Scope": "api_key"},
+                )
+
+            # 6. 单模型总次数校验
+            if model_total > 0 and int(m_usage.get("total", 0)) >= model_total:
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "message": f"当前 API Key 调用模型 '{base_model}' 累计总次数已达上限（{m_usage['total']}/{model_total} 次）",
+                        "type": "api_key_quota_exceeded",
+                        "code": "api_key_model_total_limit_exceeded",
+                    },
+                    headers={"X-RateLimit-Scope": "api_key"},
+                )
+
+            # 全部校验通过 -> 原子记账
+            g_win.append(now_ts)
+            if base_model:
+                m_win.append(now_ts)
+                m_usage["total"] = int(m_usage.get("total", 0)) + 1
+                m_usage["today"] = int(m_usage.get("today", 0)) + 1
+                models_usage[base_model] = m_usage
+            entry["total_requests"] = int(entry.get("total_requests", 0)) + 1
+            entry["today_requests"] = int(entry.get("today_requests", 0)) + 1
+            self._save_locked()
+
+    def get_usage_snapshot(self, key_value: str) -> dict[str, Any]:
+        kh = _key_hash(key_value)
+        now_ts = time.monotonic()
+        date_key = _current_quota_date_key()
+        with self._lock:
+            self._ensure_loaded_locked()
+            entry = self._ensure_entry_for_date_locked(kh, date_key)
+            g_win = self._global_windows.get(kh)
+            if g_win is not None:
+                self._prune_window(g_win, now_ts)
+            rpm_current = len(g_win) if g_win is not None else 0
+
+            models_out: dict[str, dict[str, int]] = {}
+            raw_models = entry.get("models")
+            if isinstance(raw_models, dict):
+                for m_id, m_rec in raw_models.items():
+                    if not isinstance(m_rec, dict):
+                        continue
+                    m_win = self._model_windows.get((kh, str(m_id)))
+                    if m_win is not None:
+                        self._prune_window(m_win, now_ts)
+                    models_out[str(m_id)] = {
+                        "total": int(m_rec.get("total", 0)),
+                        "today": int(m_rec.get("today", 0)),
+                        "rpm_current": len(m_win) if m_win is not None else 0,
+                    }
+
+            return {
+                "date_key": date_key,
+                "total_requests": int(entry.get("total_requests", 0)),
+                "today_requests": int(entry.get("today_requests", 0)),
+                "rpm_current": rpm_current,
+                "models": models_out,
+            }
+
+    def reset_usage(self, key_value: str, *, model_id: str | None = None) -> dict[str, Any]:
+        kh = _key_hash(key_value)
+        date_key = _current_quota_date_key()
+        norm_model = normalize_policy_model_id(model_id) if model_id else None
+        with self._lock:
+            self._ensure_loaded_locked()
+            if norm_model:
+                entry = self._ensure_entry_for_date_locked(kh, date_key)
+                raw_models = entry.get("models")
+                if isinstance(raw_models, dict):
+                    raw_models.pop(norm_model, None)
+                self._model_windows.pop((kh, norm_model), None)
+            else:
+                self._usage.pop(kh, None)
+                self._global_windows.pop(kh, None)
+                for mk in [k for k in self._model_windows if k[0] == kh]:
+                    self._model_windows.pop(mk, None)
+            self._save_locked()
+        return self.get_usage_snapshot(key_value)
+
+    def clear_memory(self) -> None:
+        """用于单元测试隔离。"""
+        with self._lock:
+            self._loaded_path = None
+            self._usage.clear()
+            self._global_windows.clear()
+            self._model_windows.clear()
+
+
+api_key_usage_store = ApiKeyUsageStore()
+
+
+def get_api_key_policy_for_token(token: str | None) -> dict[str, Any] | None:
+    """根据请求携带的 token 查找对应 API Key 规则；未找到（如免密或环境变量 Key）返回 None。"""
+    if not token:
+        return None
+    from aistudio_api.infrastructure.gateway.model_defaults import (
+        get_configured_api_key_items,
+    )
+
+    for item in get_configured_api_key_items():
+        if item.get("key") == token:
+            return item
+    return None
+
+
+def enforce_api_key_policy(request: Request | None, model_id: str) -> None:
+    """在模型调用入口强制执行当前 API Key 的权限、次数与每分钟速率限制。"""
+    if request is None:
+        return
+    if getattr(request.state, "is_admin_api_token", False):
+        return
+    token = getattr(request.state, "api_key_token", None)
+    if not token:
+        return
+    policy = get_api_key_policy_for_token(str(token))
+    if policy is None:
+        return
+    api_key_usage_store.check_and_consume(policy=policy, model_id=model_id)
+
+
+def filter_model_items_for_request(
+    request: Request | None,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """若客户端拉取模型列表时携带了带模型白名单的 API Key，则仅返回该 Key 被允许的模型（含其变体）。"""
+    if request is None:
+        return items
+    from aistudio_api.api.dependencies import _extract_request_token
+    from aistudio_api.config import settings
+    import secrets
+
+    token = getattr(request.state, "api_key_token", None) or _extract_request_token(request)
+    if not token:
+        return items
+    if (
+        settings.web_password
+        and settings.web_password.strip()
+        and secrets.compare_digest(str(token), settings.web_password)
+    ):
+        return items
+    policy = get_api_key_policy_for_token(str(token))
+    if policy is None:
+        return items
+    if not policy.get("enabled", True):
+        return []
+    allowed = policy.get("allowed_models") or []
+    if not allowed:
+        return items
+    allowed_set = set(allowed)
+    filtered: list[dict[str, Any]] = []
+    for item in items:
+        raw_id = str(item.get("id") or item.get("name") or "")
+        base_id = normalize_policy_model_id(raw_id)
+        if base_id in allowed_set:
+            filtered.append(item)
+    return filtered

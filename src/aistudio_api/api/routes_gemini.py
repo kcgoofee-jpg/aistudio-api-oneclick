@@ -40,6 +40,7 @@ async def generate_content(
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 generateContent 请求: model=%s", model_path)
+    from aistudio_api.application.api_key_policy import enforce_api_key_policy
     from aistudio_api.application.cache_replay import (
         build_replay_key,
         complete_replay_hub,
@@ -50,6 +51,7 @@ async def generate_content(
     from aistudio_api.infrastructure.utils import activity_log
 
     activity_log.set_protocol("gemini")
+    enforce_api_key_policy(request, model_path)
     replay_cfg = get_configured_cache_replay_settings()
     if replay_cfg["enabled"]:
         replay_key = build_replay_key(
@@ -78,9 +80,11 @@ async def generate_content(
 async def stream_generate_content(
     model_path: str,
     req: GeminiGenerateContentRequest,
+    request: Request,
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 streamGenerateContent 请求: model=%s", model_path)
+    from aistudio_api.application.api_key_policy import enforce_api_key_policy
     from aistudio_api.application.cache_replay import (
         build_replay_key,
         stream_replay_hub,
@@ -91,6 +95,7 @@ async def stream_generate_content(
     from aistudio_api.infrastructure.utils import activity_log
 
     activity_log.set_protocol("gemini")
+    enforce_api_key_policy(request, model_path)
     replay_cfg = get_configured_cache_replay_settings()
     if replay_cfg["enabled"]:
         replay_key = build_replay_key(
@@ -130,7 +135,11 @@ async def count_tokens(
 )
 async def create_decision(
     req: GeminiCreateDecisionRequest,
+    request: Request,
     client: AIStudioClient = Depends(get_client),
 ):
     logger.debug("收到 decisions 请求: model=%s", req.model)
+    from aistudio_api.application.api_key_policy import enforce_api_key_policy
+
+    enforce_api_key_policy(request, req.model)
     return await handle_gemini_decisions(req, client)

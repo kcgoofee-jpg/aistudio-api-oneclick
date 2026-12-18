@@ -16,7 +16,7 @@ from contextlib import aclosing
 from typing import Any
 
 from anyio import CancelScope
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from aistudio_api.api.dependencies import get_client, get_runtime_state
@@ -795,6 +795,17 @@ async def chat_completions(
     except Exception as exc:
         return _error_from_exc(exc, request)
 
+    from aistudio_api.application.api_key_policy import enforce_api_key_policy
+
+    try:
+        enforce_api_key_policy(request, model_id)
+    except HTTPException as exc:
+        resp_err = _error_from_exc(exc, request)
+        if exc.headers:
+            for hk, hv in exc.headers.items():
+                resp_err.headers[hk] = hv
+        return resp_err
+
     logger.info(
         "OpenAI 请求: model=%s -> %s, stream=%s, fake_stream=%s, anti_trunc=%s, messages=%d",
         requested_model,
@@ -1034,12 +1045,20 @@ async def legacy_completions(
         if extra_key in payload:
             chat_payload[extra_key] = payload[extra_key]
     try:
+        from aistudio_api.application.api_key_policy import enforce_api_key_policy
         from aistudio_api.application.api_service_gemini import (
             generate_complete,
         )
 
+        enforce_api_key_policy(request, model_id)
         gemini_req = openai_request_to_gemini(chat_payload, model_id)
         resp = await generate_complete(model_id, gemini_req, client, flags)
+    except HTTPException as exc:
+        resp_err = _error_from_exc(exc, request)
+        if exc.headers:
+            for hk, hv in exc.headers.items():
+                resp_err.headers[hk] = hv
+        return resp_err
     except Exception as exc:
         return _error_from_exc(exc, request)
 
@@ -1121,7 +1140,16 @@ async def images_generations(
     )
     gemini_req = apply_flags_to_request(gemini_req, flags, model_id=model_id)  # type: ignore[assignment]
     try:
+        from aistudio_api.application.api_key_policy import enforce_api_key_policy
+
+        enforce_api_key_policy(request, model_id)
         resp = await _do_generate_content(model_id, gemini_req, client)
+    except HTTPException as exc:
+        resp_err = _error_from_exc(exc, request)
+        if exc.headers:
+            for hk, hv in exc.headers.items():
+                resp_err.headers[hk] = hv
+        return resp_err
     except Exception as exc:
         return _error_from_exc(exc, request)
 
@@ -1161,6 +1189,7 @@ async def embeddings(request: Request):
 @public_router.get("/v1/models/", include_in_schema=False)
 @public_router.get("/v1/models")
 async def list_models(
+    request: Request,
     runtime_state: Any = Depends(get_runtime_state),
     full: bool = False,
 ):
@@ -1170,6 +1199,7 @@ async def list_models(
     ``?full=1`` 返回完整列表（含非对话模型与基础名）。
     """
     from aistudio_api.api.routes_models import _model_list_options
+    from aistudio_api.application.api_key_policy import filter_model_items_for_request
     from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
 
     client = getattr(runtime_state, "client", None)
@@ -1182,6 +1212,7 @@ async def list_models(
         prefix_models=False,
         **_model_list_options(full=full),  # type: ignore[arg-type]
     )
+    expanded = filter_model_items_for_request(request, expanded)
     from aistudio_api.api.routes_models import _resolve_model_limits
 
     created = int(time.time())

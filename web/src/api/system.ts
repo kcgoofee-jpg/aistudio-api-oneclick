@@ -106,6 +106,20 @@ export const systemApi = {
     })
   },
 
+  updateApiKey(keyValue: string, req: UpdateApiKeyRequest): Promise<ApiKeyItem> {
+    return request<ApiKeyItem>(`/api-keys/${encodeURIComponent(keyValue)}`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    })
+  },
+
+  resetApiKeyUsage(keyValue: string, modelId?: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api-keys/reset-usage', {
+      method: 'POST',
+      body: JSON.stringify({ key: keyValue, model_id: modelId || null }),
+    })
+  },
+
   checkUpdate(fast = false): Promise<SystemUpdateCheckResponse> {
     const qs = fast ? '?fast=true' : ''
     return request<SystemUpdateCheckResponse>(`/system/update/check${qs}`)
